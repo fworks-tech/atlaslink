@@ -36,6 +36,15 @@ export function purgeSkillCaches(root: string): void {
   rmSync(join(root, '.agenthood', 'skill-output'), { recursive: true, force: true })
 }
 
+export const WORKSPACE_WRITE_PROTOCOL = [
+  'Workspace file writes are host-mediated.',
+  'To create or update a file, emit exactly:',
+  '```atlaslink:write path=<path>',
+  '<file content>',
+  '```',
+  'Deliver workspace files only through this fence; direct write tools are disabled.',
+].join('\n')
+
 export async function prepareSessionRoot(params: {
   dataDir: string
   tenantId: string

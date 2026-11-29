@@ -81,7 +81,7 @@ test('applySessionWrite rejects canonical reserved paths, including Windows shor
     await ensureWorkspace(repo)
     const gitConfig = readFileSync(join(repo, '.git', 'config'), 'utf8')
     const gitAlias = process.platform === 'win32' ? 'GIT~1/config' : '.git/config'
-    await assert.rejects(applySessionWrite(repo, [{ path: gitAlias, content: 'pwned' }], { message: 'bad' }), /reserved/)
+    await assert.rejects(applySessionWrite(repo, [{ path: gitAlias, content: 'pwned' }], { message: 'bad' }), /unsafe repo path|reserved/)
     assert.equal(readFileSync(join(repo, '.git', 'config'), 'utf8'), gitConfig)
 
     mkdirSync(join(repo, '.agenthood'), { recursive: true })
@@ -181,11 +181,13 @@ test('commitAll excludes runtime and credential paths even when gitignore re-inc
     writeFileSync(join(repo, 'safe.txt'), 'safe\n')
 
     await commitAll(repo, { message: 'safe files only' })
+    const head = sh(repo, ['rev-parse', 'HEAD'])
 
     const tracked = sh(repo, ['ls-tree', '-r', '--name-only', 'HEAD']).split('\n')
     assert.ok(tracked.includes('safe.txt'))
     assert.ok(!tracked.includes('.env'))
     assert.ok(!tracked.some((path) => path.startsWith('.agenthood/')))
+    assert.equal(await commitAll(repo, { message: 'runtime only' }), head)
   } finally {
     rmSync(repo, { recursive: true, force: true })
   }

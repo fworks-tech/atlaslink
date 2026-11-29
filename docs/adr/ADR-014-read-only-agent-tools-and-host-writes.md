@@ -33,7 +33,9 @@ and future tool drift.
    escapes, and Windows short aliases. Write, search, delegation, skill activation,
    skill scripts, MCP, remote catalogs, debug dumps, and Sentry are disabled.
 3. **Host-mediated writes:** `atlaslink:write` is the only model-driven file
-   persistence path. Reserved control paths (`.agenthood`, `.agents`, `.claude`,
+   persistence path. Project-bound prompts receive host-controlled instructions
+   with the exact fence syntax because skill activation is disabled. Reserved
+   control paths (`.agenthood`, `.agents`, `.claude`,
    `.githooks`, root `skills`, `.gitignore`, `.gitattributes`, `.gitmodules`)
    are rejected.
 4. **Tenant-correct runtime:** each run uses a tenant-scoped backend for aggregate

@@ -470,30 +470,43 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
         let memberMirror = Promise.resolve()
         const costBackend = runBackend
         const costFallbackDay = seed?.createdAt
-        let resume = session.resume
+        let resume: typeof session.resume
         try {
-          if (resume) {
+          const requestedResume = session.resume
+          if (requestedResume) {
             const followup = await runBackend.get(sessionId)
             if (!followup?.resumeOf) throw new Error('resume follow-up aggregate is missing')
             const original = await runBackend.get(followup.resumeOf)
             if (!original) throw new Error('resume original aggregate is missing')
-            const fallbackPrompt = foldReplyPrompt(
-              original.task.prompt,
-              original.question?.question ?? '',
-              original.question?.context,
-              resume.reply
-            )
-            // hydrateForResume keeps the live mirror for runSession and consumes
-            // only the durable row, so a stale resume cannot replay the same work.
-            const hydrated = await checkpoints.hydrateForResume(resume.checkpointId).catch(() => false)
-            if (!hydrated) {
-              logger.info('resume checkpoint gone; follow-up runs fresh', { sessionId, checkpointId: resume.checkpointId })
-              session.task.prompt = fallbackPrompt
-              await mirror({ type: 'session.steer', correlationId: session.correlationId, at: at(), message: fallbackPrompt }, { retry: true })
-              resume = undefined
+            resume = session.resume
+            if (resume) {
+              const fallbackPrompt = foldReplyPrompt(
+                original.task.prompt,
+                original.question?.question ?? '',
+                original.question?.context,
+                resume.reply
+              )
+              // hydrateForResume keeps the live mirror for runSession and consumes
+              // only the durable row, so a stale resume cannot replay the same work.
+              const hydrated = await checkpoints.hydrateForResume(resume.checkpointId).catch(() => false)
+              if (session.resume?.checkpointId !== resume.checkpointId) {
+                await checkpoints.drop(requestedResume.checkpointId).catch(() => undefined)
+                resume = undefined
+              } else if (!hydrated) {
+                logger.info('resume checkpoint gone; follow-up runs fresh', { sessionId, checkpointId: resume.checkpointId })
+                session.task.prompt = fallbackPrompt
+                await mirror({ type: 'session.steer', correlationId: session.correlationId, at: at(), message: fallbackPrompt }, { retry: true })
+                resume = undefined
+              }
+            } else {
+              await checkpoints.drop(requestedResume.checkpointId).catch(() => undefined)
             }
           }
           await mirror({ type: 'session.running', correlationId: session.correlationId, at: at() })
+          if (resume && session.resume?.checkpointId !== resume.checkpointId) {
+            await checkpoints.drop(resume.checkpointId).catch(() => undefined)
+            resume = undefined
+          }
           const projectRoot = await prepareSessionRoot({
             dataDir: log.dataDir,
             tenantId,
@@ -510,6 +523,7 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
             registry,
             session,
             projectRoot,
+            hostWrites: seed?.projectId !== undefined,
             // custom agents execute as their base member — the persona already
             // rides the stored prompt, so the registry/store keep the custom
             // name for display while the runtime sees a canonical member.

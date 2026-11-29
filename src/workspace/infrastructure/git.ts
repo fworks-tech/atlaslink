@@ -321,7 +321,7 @@ export async function commitAll(repo: string, opts: { message: string; sessionId
     await git(repo, ['add', '-A', '--', '.'])
     await removeExcludedStaged(repo)
     await assertNoForbiddenStaged(repo)
-    if (!(await git(repo, ['status', '--porcelain']))) return await git(repo, ['rev-parse', 'HEAD'])
+    if ((await stagedPaths(repo)).length === 0) return await git(repo, ['rev-parse', 'HEAD'])
     const message = opts.sessionId ? `${opts.message}\n\nsession: ${opts.sessionId}` : opts.message
     await git(repo, ['commit', '--no-verify', '-m', message], { identity: true })
     return await git(repo, ['rev-parse', 'HEAD'])

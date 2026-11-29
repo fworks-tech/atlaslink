@@ -145,6 +145,19 @@ test('reprompt rewrites the prompt of a queued session only', () => {
   assert.throws(() => registry.reprompt(session.id, 'too late'), /cannot reprompt session in status "running"/)
 })
 
+test('clearResume invalidates checkpoint recovery for a queued follow-up', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({
+    member: 'm',
+    prompt: 'original',
+    resume: { checkpointId: 'cor-original', reply: 'yes' },
+  })
+  registry.clearResume(session.id)
+  assert.equal(session.resume, undefined)
+  registry.start(session.id)
+  assert.throws(() => registry.clearResume(session.id), /cannot clear resume/)
+})
+
 test('abort fires the attached controller of a live run, false otherwise', () => {
   const registry = new TaskRegistry()
   const session = registry.create({ member: 'm', prompt: 'p' })

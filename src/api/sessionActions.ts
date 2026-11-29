@@ -524,8 +524,10 @@ export async function steerSession(
     const reg = deps.registry.get(sessionId)
     if (!reg || reg.status !== 'queued') return { code: 409, error: 'session already started' }
     const previousPrompt = reg.task.prompt
+    const previousResume = reg.resume
     try {
       deps.registry.reprompt(sessionId, content)
+      deps.registry.clearResume(sessionId)
     } catch {
       return { code: 409, error: 'session already started' }
     }
@@ -553,6 +555,7 @@ export async function steerSession(
     if (result.code !== 201) {
       try {
         deps.registry.reprompt(sessionId, previousPrompt)
+        if (previousResume !== undefined) reg.resume = previousResume
       } catch {
         // still queued with the new prompt while history shows the old —
         // surfaces on the next read; the run itself is unaffected

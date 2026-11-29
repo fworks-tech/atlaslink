@@ -145,6 +145,16 @@ export class TaskRegistry {
     return session
   }
 
+  clearResume(id: string): Session {
+    const session = this.#sessions.get(id)
+    if (!session) throw new Error(`unknown session "${id}"`)
+    if (session.status !== SessionStatus.QUEUED) {
+      throw new Error(`cannot clear resume session in status "${session.status}"`)
+    }
+    delete session.resume
+    return session
+  }
+
   /**
    * Interrupt a running session: flags it and fires the AbortController the
    * run attached at start. Returns false when no live run exists (already

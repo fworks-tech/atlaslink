@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { TaskRegistry, type Session } from '../tasks/taskRegistry'
 import { runSession, type AppLike } from './runTask'
+import { WORKSPACE_WRITE_PROTOCOL } from './sessionSandbox'
 import type { RunEvent } from 'agenthood/dist/core/RunEventBus.js'
 import { AskHumanSignal } from 'agenthood/dist/tools/human/AskHumanTool.js'
 import { AtlasCheckpointStore, SANDBOX_POLICY } from '../session/checkpointStore'
@@ -100,6 +101,39 @@ test('runSession forwards the isolated root and sandboxed config to the runtime'
   assert.equal(finished.status, 'succeeded')
   assert.equal(seenRoot, '/sandbox/ses-isolated')
   assert.deepEqual((seenConfig as { mcpServers?: unknown }).mcpServers, {})
+})
+
+test('runSession adds the host-write protocol only when workspace writes are available', async () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'the-builder', prompt: 'create hello.txt' })
+  const app = fakeApp()
+  let seenPrompt = ''
+  app.runner.runMemberTask = async (_member, prompt) => {
+    seenPrompt = prompt
+    return { output: 'done', durationMs: 1 }
+  }
+
+  await runSession({
+    registry,
+    session,
+    projectRoot: '/sandbox/ses-protocol',
+    config: {},
+    hostWrites: true,
+    createApp: async () => app,
+  })
+  assert.ok(seenPrompt.startsWith('create hello.txt'))
+  assert.ok(seenPrompt.includes(WORKSPACE_WRITE_PROTOCOL))
+  assert.ok(seenPrompt.includes('```atlaslink:write path=<path>'))
+
+  seenPrompt = ''
+  await runSession({
+    registry,
+    session: baseSession(registry),
+    projectRoot: '/sandbox/ses-no-protocol',
+    config: {},
+    createApp: async () => app,
+  })
+  assert.equal(seenPrompt.includes(WORKSPACE_WRITE_PROTOCOL), false)
 })
 
 test('runSession injects a safe checkpoint store when the host omits one', async () => {

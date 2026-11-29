@@ -6,7 +6,7 @@ import { log } from '../log'
 import type { LLMConfig } from 'agenthood/dist/llm/types.js'
 import type { RunEvent } from 'agenthood/dist/core/RunEventBus.js'
 import { AskHumanSignal } from 'agenthood/dist/tools/human/AskHumanTool.js'
-import { lockdownAgenthood, sandboxSessionConfig } from './sessionSandbox'
+import { lockdownAgenthood, sandboxSessionConfig, WORKSPACE_WRITE_PROTOCOL } from './sessionSandbox'
 import { resolveAllowedRepoPath } from '../workspace'
 
 export interface AppLike {
@@ -49,6 +49,7 @@ export async function runSession(params: {
   session: import('../tasks/taskRegistry.js').Session
   projectRoot: string
   config: LLMConfig
+  hostWrites?: boolean
   onEvent?: (event: RunEvent) => void
   checkpointStore?: AtlasCheckpointStore
   resume?: { checkpointId: string; reply: string }
@@ -156,8 +157,11 @@ export async function runSession(params: {
     const runMember = params.resolveMember ? await params.resolveMember(params.session.task.member) : params.session.task.member
     // settled values, never rejections: the raw promise keeps exactly one
     // consumer (this chain), so the post-abort orphan cannot go unhandled
+    const prompt = params.hostWrites
+      ? `${params.session.task.prompt}\n\n${WORKSPACE_WRITE_PROTOCOL}`
+      : params.session.task.prompt
     const run = app.runner
-      .runMemberTask(runMember, params.session.task.prompt, config, resume)
+      .runMemberTask(runMember, prompt, config, resume)
       .then(
         (res) => ({ aborted: false as const, ok: true as const, res }),
         (err) => ({ aborted: false as const, ok: false as const, err }),

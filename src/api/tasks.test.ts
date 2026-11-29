@@ -989,6 +989,7 @@ test('POST /tasks/:id/steer rewrites a queued session prompt in store and regist
   try {
     const srv = await startServer(dir)
     const created = JSON.parse((await jsonRequest(srv.port, 'POST', '/v1/tasks', { member: 'the-builder', prompt: 'old mission', projectId: 'proj-1'})).body).session
+    srv.registry.get(created.sessionId)!.resume = { checkpointId: 'cor-original', reply: 'yes' }
 
     const seen: BridgeEnvelope[] = []
     const unsubscribe = srv.broadcaster.subscribe((envelope) => {
@@ -1006,6 +1007,7 @@ test('POST /tasks/:id/steer rewrites a queued session prompt in store and regist
     assert.equal(steered.interaction.at(-1).content, 'new mission')
     // the pump reads the registry copy at start — it must move with the store
     assert.equal(srv.registry.get(created.sessionId)!.task.prompt, 'new mission')
+    assert.equal(srv.registry.get(created.sessionId)!.resume, undefined)
     const envelope = seen.find((e) => e.type === 'session.steer')
     assert.ok(envelope)
     assert.equal(envelope.message, 'new mission')
