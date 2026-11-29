@@ -1,155 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import fs, { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { join } from 'node:path'
-import Database from 'better-sqlite3'
-import { PGlite } from '@electric-sql/pglite'
-import { PgliteDb, type Db } from './db'
-import { SQLiteDb } from './sqliteDb'
-import { migrations, runMigrations } from './migrations'
-import { sqliteMigrations } from './sqliteMigrations'
 import { PostgresBackend } from './postgresBackend'
 import { workspacePathFor, workspaceRootFor } from '../workspace'
 import { applyTenantMigration, inspectTenantMigration } from './tenantMigration'
-
-const tenantTables = [
-  'session_events',
-  'projects',
-  'sessions',
-  'users',
-  'api_keys',
-  'run_checkpoints',
-  'daily_cost_buckets',
-  'project_members',
-  'project_invites',
-  'notifications',
-  'agents',
-] as const
-
-async function withDb(dialect: 'sqlite' | 'postgres', run: (db: Db) => Promise<void>): Promise<void> {
-  if (dialect === 'sqlite') {
-    const sqlite = new SQLiteDb(new Database(':memory:'))
-    try {
-      await runMigrations(sqlite, sqliteMigrations)
-      await run(sqlite)
-    } finally {
-      sqlite.close()
-    }
-    return
-  }
-
-  const pglite = new PGlite()
-  const db = new PgliteDb(pglite)
-  try {
-    await runMigrations(db, migrations)
-    await run(db)
-  } finally {
-    await pglite.close()
-  }
-}
-
-async function seedTenant(db: Db, tenantId: string, suffix: string, sameKeys = false): Promise<void> {
-  const sessionId = sameKeys ? 'ses-shared' : `ses-${suffix}`
-  const projectId = sameKeys ? 'proj-shared' : `proj-${suffix}`
-  const userId = `user-${suffix}`
-  const at = '2026-11-29T00:00:00.000Z'
-  const event = JSON.stringify({
-    type: 'session.created',
-    sessionId,
-    correlationId: `cor-${suffix}`,
-    at,
-    member: 'the-builder',
-    prompt: 'migrate me',
-    projectId,
-    tenantId,
-  })
-
-  await db.query(
-    `INSERT INTO session_events (tenant_id, session_id, version, correlation_id, at, event)
-     VALUES ($1, $2, 1, $3, $4, $5)`,
-    [tenantId, sessionId, `cor-${suffix}`, at, event]
-  )
-  await db.query(
-    `INSERT INTO projects (tenant_id, id, name, created_at) VALUES ($1, $2, $3, $4)`,
-    [tenantId, projectId, `Project ${suffix}`, at]
-  )
-  await db.query(
-    `INSERT INTO sessions (tenant_id, session_id, project_id, title, status, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, 'queued', $5, $5)`,
-    [tenantId, sessionId, projectId, `Session ${suffix}`, at]
-  )
-  await db.query(
-    `INSERT INTO users (id, email, password_hash, tenant_id, created_at, updated_at)
-     VALUES ($1, $2, 'hash', $3, $4, $4)`,
-    [userId, `${suffix}@example.com`, tenantId, at]
-  )
-  await db.query(
-    `INSERT INTO api_keys (id, user_id, key_hash, name, tenant_id, created_at)
-     VALUES ($1, $2, $3, 'key', $4, $5)`,
-    [`key-${suffix}`, userId, `key-hash-${suffix}`, tenantId, at]
-  )
-  await db.query(
-    `INSERT INTO run_checkpoints (tenant_id, id, session_id, kind, step, data, updated_at)
-     VALUES ($1, $2, $3, 'full', 0, '{}', $4)`,
-    [tenantId, `cor-${suffix}`, sessionId, at]
-  )
-  await db.query(
-    `INSERT INTO daily_cost_buckets (tenant_id, day, agent, model, prompt_tokens, completion_tokens, step_cost)
-     VALUES ($1, '2026-11-29', 'the-builder', 'model', 10, 5, 0.01)`,
-    [tenantId]
-  )
-  await db.query(
-    `INSERT INTO project_members (tenant_id, project_id, user_id, role, created_at)
-     VALUES ($1, $2, $3, 'owner', $4)`,
-    [tenantId, projectId, userId, at]
-  )
-  await db.query(
-    `INSERT INTO project_invites (tenant_id, id, project_id, role, token_hash, expires_at, created_by, created_at)
-     VALUES ($1, $2, $3, 'member', $4, $5, $6, $5)`,
-    [tenantId, `invite-${suffix}`, projectId, `invite-hash-${suffix}`, '2026-12-01T00:00:00.000Z', userId]
-  )
-  await db.query(
-    `INSERT INTO notifications (tenant_id, id, user_id, session_id, kind, excerpt, created_at)
-     VALUES ($1, $2, $3, $4, 'run.finished', 'done', $5)`,
-    [tenantId, `notification-${suffix}`, userId, sessionId, at]
-  )
-  await db.query(
-    `INSERT INTO agents (tenant_id, name, display_name, persona, base_member, created_at, updated_at)
-     VALUES ($1, $2, 'Agent', 'Persona', 'the-builder', $3, $3)`,
-    [tenantId, `agent-${suffix}`, at]
-  )
-}
-
-function makeDataDir(): string {
-  return mkdtempSync(join(tmpdir(), 'atlaslink-tenant-migration-'))
-}
-
-function hasExactEntry(path: string): boolean {
-  return existsSync(join(path, '..')) && readdirSync(join(path, '..')).includes(path.split(/[\\/]/).pop()!)
-}
-
-function seedDirectories(dataDir: string, tenantId: string): void {
-  const workspace = join(dataDir, 'workspaces', tenantId, 'proj-shared')
-  const session = join(dataDir, 'agent-sessions', tenantId, 'ses-shared')
-  mkdirSync(workspace, { recursive: true })
-  mkdirSync(session, { recursive: true })
-  writeFileSync(join(workspace, 'README.md'), 'workspace\n')
-  writeFileSync(join(session, 'trace.ndjson'), '{}\n')
-}
-
-function failOnUpdate(db: Db, prefix: string): Db {
-  const query: Db['query'] = (sql, params) => {
-    if (sql.startsWith(prefix)) return Promise.reject(new Error('injected update failure'))
-    return db.query(sql, params)
-  }
-  return {
-    dialect: db.dialect,
-    query,
-    execRawDdl: (sql) => db.execRawDdl(sql),
-    transaction: (run) => db.transaction((tx) => run(failOnUpdate(tx, prefix))),
-  }
-}
+import {
+  failOnUpdate,
+  hasExactEntry,
+  makeDataDir,
+  replaceOnTransaction,
+  seedDirectories,
+  seedTenant,
+  tenantTables,
+  withDb,
+} from './tenantMigration.testUtils'
 
 for (const dialect of ['sqlite', 'postgres'] as const) {
   test(`${dialect}: tenant migration dry-run reports state without writing`, async () => {
@@ -187,6 +53,29 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
         const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
         assert.equal(rows[0]?.tenant_id, 'Tenant')
       } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration removes a temporary journal when syncing fails`, async (t) => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+
+        t.mock.method(fs, 'fsyncSync', () => {
+          throw new Error('injected journal sync failure')
+        })
+        syncBuiltinESMExports()
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /injected journal sync failure/)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), false)
+        assert.equal(readdirSync(dataDir).some((name) => name.includes('.tenant-migration-journal.json.')), false)
+      } finally {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
         rmSync(dataDir, { recursive: true, force: true })
       }
     })
@@ -362,6 +251,35 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
     })
   })
 
+  test(`${dialect}: tenant migration keeps its journal when a moved directory is missing`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+
+        await assert.rejects(
+          applyTenantMigration(db, dataDir, plan, (from, to) => {
+            if (from.startsWith(join(dataDir, 'agent-sessions'))) renameSync(from, to)
+            else throw new Error('injected rename failure')
+          }),
+          /directory migration incomplete/
+        )
+        renameSync(
+          join(dataDir, 'agent-sessions', 'tenant'),
+          join(dataDir, 'parked-agent-sessions')
+        )
+
+        const retry = await inspectTenantMigration(db, dataDir)
+        await assert.rejects(applyTenantMigration(db, dataDir, retry), /missing tenant directory/)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
   test(`${dialect}: tenant migration refuses a replacement directory during recovery`, async () => {
     await withDb(dialect, async (db) => {
       const dataDir = makeDataDir()
@@ -389,6 +307,50 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
         )))
         assert.deepEqual(retry.directoryMoves, [])
         await assert.rejects(applyTenantMigration(db, dataDir, retry), /collision/)
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration rejects a directory replaced before transaction preflight`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        const workspace = join(dataDir, 'workspaces', 'Tenant')
+
+        await assert.rejects(
+          applyTenantMigration(replaceOnTransaction(db, workspace, false), dataDir, plan),
+          /directory identity changed/
+        )
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'Tenant')
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration rechecks a directory before renaming it`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        const workspace = join(dataDir, 'workspaces', 'Tenant')
+
+        await assert.rejects(
+          applyTenantMigration(replaceOnTransaction(db, workspace, true), dataDir, plan),
+          /directory migration incomplete/
+        )
+        assert.equal(hasExactEntry(join(dataDir, 'workspaces', 'tenant')), false)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'tenant')
       } finally {
         rmSync(dataDir, { recursive: true, force: true })
       }
