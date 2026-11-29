@@ -10,6 +10,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { SessionBackend } from '../../session/sessionBackend'
 import { tenantBackendForRequest } from '../../api/tenant'
 import { workspacePathFor, ensureWorkspace, commitAll, readAt, listAt, diff } from '../../workspace'
+import { requireReadableProject, requireReadableSession, requireWritableProject } from '../projectAcl'
 import { registerSubgraph } from '../executor'
 import type { Resolvers } from './graphql'
 
@@ -26,6 +27,7 @@ export interface FilesSubgraphDeps {
 export interface FilesContext {
   tenantId: string
   backend: SessionBackend
+  userId?: string
   tenantError: string | null
   workspaceRoot: string
 }
@@ -44,6 +46,7 @@ function makeContext(request: FastifyRequest, deps: FilesSubgraphDeps): FilesCon
   return {
     tenantId: tenantCtx.tenantId ?? '',
     backend: tenantCtx.backend,
+    userId: request.auth?.userId,
     tenantError: tenantCtx.error,
     workspaceRoot: deps.workspaceRoot,
   }
@@ -86,12 +89,18 @@ function repoFor(ctx: FilesContext, projectId: string): string {
   }
 }
 
+async function authorizedRepo(ctx: FilesContext, projectId: string, write = false): Promise<string> {
+  if (write) await requireWritableProject(ctx, projectId, 'viewer cannot commit', true)
+  else await requireReadableProject(ctx, projectId, true)
+  return repoFor(ctx, projectId)
+}
+
 /** Schema-derived resolver map — types generated from schema.graphql (#324). */
 const resolvers: Resolvers = {
   Query: {
     files: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const repo = repoFor(c, args.projectId)
+      const repo = await authorizedRepo(c, args.projectId)
       try {
         await ensureWorkspace(repo)
         return await listAt(repo, args.commit)
@@ -101,7 +110,7 @@ const resolvers: Resolvers = {
     },
     file: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const repo = repoFor(c, args.projectId)
+      const repo = await authorizedRepo(c, args.projectId)
       try {
         await ensureWorkspace(repo)
         return await readAt(repo, args.commit, args.path)
@@ -111,7 +120,7 @@ const resolvers: Resolvers = {
     },
     fileDiff: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const repo = repoFor(c, args.projectId)
+      const repo = await authorizedRepo(c, args.projectId)
       try {
         await ensureWorkspace(repo)
         return await diff(repo, args.from, args.to)
@@ -123,12 +132,11 @@ const resolvers: Resolvers = {
   Mutation: {
     commitFiles: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const repo = repoFor(c, args.projectId)
+      const repo = await authorizedRepo(c, args.projectId, true)
       // input faults answer before the store is touched (mirrors commitAll's own checks)
       if (!args.message.trim()) throw new GraphQLError('commit message must not be empty', { extensions: { code: '400' } })
       if (/[\r\n]/.test(args.sessionId)) throw new GraphQLError('sessionId must be a single line', { extensions: { code: '400' } })
-      const session = await c.backend.get(args.sessionId)
-      if (!session) throw new GraphQLError('unknown session', { extensions: { code: '404' } })
+      await requireReadableSession(c, args.sessionId)
       try {
         return await commitAll(repo, { message: args.message, sessionId: args.sessionId })
       } catch (err) {

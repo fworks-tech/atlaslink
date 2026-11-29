@@ -6,7 +6,7 @@ import type { SseHandler } from '../bridge/sseEndpoint'
 import type { TaskRegistry } from '../tasks/taskRegistry'
 import type { ProviderChoice } from '../config'
 import { tenantBackendForRequest } from './tenant'
-import { canReadProject, canWriteProject } from './projectAcl'
+import { canReadProject, canWriteProject, listVisibleSessions } from './projectAcl'
 import type { MentionDirectory } from './notify'
 import { appendChatMessage, askFollowup, replyToParked, steerSession } from './sessionActions'
 import { cancelSessionAction, createSessionAction, validateCreateEdge } from './sessionLifecycle'
@@ -161,36 +161,11 @@ export function registerTaskRoutes(app: FastifyInstance, deps: TaskDeps): void {
           return reply.code(404).send({ ok: false, error: 'unknown project' })
         }
       }
-      const userId = request.auth?.userId
-      // selective sharing: hide sessions in invited-only projects from non-members.
-      // ACL applies per session, so paginate AFTER filtering — paging the store
-      // first would silently drop rows (hidden sessions eat page slots) and
-      // report a wrong total. Full scan then slice; fine at free-tier scale.
-      if (!userId) {
-        const { sessions, total } = await backend.list(filter)
-        return reply.send({
-          ok: true,
-          sessions: sessions.map(sessionToWire),
-          total,
-          limit: filter.limit,
-          offset: filter.offset,
-        })
-      }
-      const base = { projectId: filter.projectId, tenantId, status: filter.status, since: filter.since }
-      const candidates: AggregateSession[] = []
-      for (let offset = 0; ; offset += 500) {
-        const { sessions } = await backend.list({ ...base, limit: 500, offset })
-        candidates.push(...sessions)
-        if (sessions.length < 500) break
-      }
-      const visible: AggregateSession[] = []
-      for (const s of candidates) {
-        if (await canReadProject(backend, s.projectId ?? '', userId)) visible.push(s)
-      }
+      const { sessions, total } = await listVisibleSessions(backend, request.auth?.userId, filter)
       return reply.send({
         ok: true,
-        sessions: visible.slice(filter.offset, filter.offset + filter.limit).map(sessionToWire),
-        total: visible.length,
+        sessions: sessions.map(sessionToWire),
+        total,
         limit: filter.limit,
         offset: filter.offset,
       })

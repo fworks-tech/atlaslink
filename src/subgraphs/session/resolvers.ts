@@ -18,6 +18,7 @@ import type { IngressDeps, ActionResult, FollowupResult, ReplyResult, SteerResul
 import { appendChatMessage, askFollowup, replyToParked, steerSession } from '../../api/sessionActions'
 import { cancelSessionAction, createSessionAction } from '../../api/sessionLifecycle'
 import { roomFilter, type RoomMember } from '../../api/room'
+import { listReadableSessions, readableSession, requireReadableSession, requireWritableProject, requireWritableSession } from '../projectAcl'
 import { registerSubgraph } from '../executor'
 import type { Resolvers, Session as GraphSession, Envelope as GraphEnvelope } from './graphql'
 
@@ -37,6 +38,7 @@ export interface SessionSubgraphDeps {
 export interface SessionContext {
   tenantId: string
   backend: SessionBackend
+  userId?: string
   tenantError: string | null
   ingress: IngressDeps
   eventLog: EventLogStore
@@ -56,6 +58,7 @@ function makeContext(request: FastifyRequest, deps: SessionSubgraphDeps): Sessio
   return {
     tenantId: tenantCtx.tenantId ?? '',
     backend: tenantCtx.backend,
+    userId: request.auth?.userId,
     tenantError: tenantCtx.error,
     ingress: { backend: tenantCtx.backend, registry: deps.registry, queue: deps.queue, broadcaster: deps.sse.broadcaster },
     eventLog: deps.eventLog,
@@ -148,12 +151,12 @@ const resolvers: Resolvers = {
   Query: {
     session: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const aggregate = await c.backend.get(args.id)
+      const aggregate = await readableSession(c, args.id)
       return aggregate ? mapSession(aggregate) : null
     },
     sessions: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const { sessions, total } = await c.backend.list({
+      const { sessions, total } = await listReadableSessions(c, {
         ...(args.projectId != null ? { projectId: args.projectId } : {}),
         ...(args.status != null ? { status: args.status as SessionFilter['status'] } : {}),
         tenantId: c.tenantId,
@@ -164,8 +167,7 @@ const resolvers: Resolvers = {
     },
     sessionEvents: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const aggregate = await c.backend.get(args.sessionId)
-      if (!aggregate) throw new GraphQLError('unknown session', { extensions: { code: '404' } })
+      const aggregate = await requireReadableSession(c, args.sessionId)
       // slice(-0) would be slice(0): an explicit zero means none, and the
       // cap keeps one query from replaying an unbounded log into memory
       const limit = Math.min(Math.max(args.limit, 0), 1000)
@@ -178,8 +180,8 @@ const resolvers: Resolvers = {
     },
     roomMembers: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const aggregate = await c.backend.get(args.sessionId)
-      if (!aggregate || aggregate.tenantId !== c.tenantId) {
+      const aggregate = await requireReadableSession(c, args.sessionId)
+      if (aggregate.tenantId !== c.tenantId) {
         throw new GraphQLError('unknown session', { extensions: { code: '404' } })
       }
       return c.rosterOf(args.sessionId)
@@ -188,6 +190,7 @@ const resolvers: Resolvers = {
   Mutation: {
     createSession: async (_parent, args, ctx) => {
       const c = take(ctx)
+      if (args.projectId != null) await requireWritableProject(c, args.projectId, 'viewer cannot create sessions', true)
       const result = await createSessionAction(c.ingress, {
         member: args.member,
         prompt: args.prompt,
@@ -198,6 +201,7 @@ const resolvers: Resolvers = {
     },
     cancelSession: async (_parent, args, ctx) => {
       const c = take(ctx)
+      await requireWritableSession(c, args.id, 'viewer cannot cancel session')
       const result = await cancelSessionAction(
         { backend: c.ingress.backend, registry: c.ingress.registry, broadcaster: c.ingress.broadcaster },
         args.id
@@ -205,22 +209,30 @@ const resolvers: Resolvers = {
       if (result.code !== 202) throw new GraphQLError(result.error, { extensions: { code: String(result.code) } })
       return mapSession(result.session)
     },
-    appendMessage: async (_parent, args, ctx) =>
-      unwrap(await appendChatMessage(take(ctx).ingress, args.sessionId, args.content)),
+    appendMessage: async (_parent, args, ctx) => {
+      const c = take(ctx)
+      await requireWritableSession(c, args.sessionId, 'viewer cannot message')
+      return unwrap(await appendChatMessage(c.ingress, args.sessionId, args.content))
+    },
     askFollowup: async (_parent, args, ctx) => {
       const c = take(ctx)
+      await requireWritableSession(c, args.sessionId, 'viewer cannot ask follow-up')
       return unwrap(await askFollowup(c.ingress, { sessionId: args.sessionId, tenantId: c.tenantId, content: args.question }))
     },
-    steerSession: async (_parent, args, ctx) =>
-      unwrap(await steerSession(take(ctx).ingress, args.sessionId, args.content)),
+    steerSession: async (_parent, args, ctx) => {
+      const c = take(ctx)
+      await requireWritableSession(c, args.sessionId, 'viewer cannot steer')
+      return unwrap(await steerSession(c.ingress, args.sessionId, args.content))
+    },
     replyToParked: async (_parent, args, ctx) => {
       const c = take(ctx)
+      await requireWritableSession(c, args.sessionId, 'viewer cannot reply')
       return unwrap(await replyToParked(c.ingress, args.sessionId, c.tenantId, args.reply))
     },
   },
   Session: {
     __resolveReference: async (ref, ctx) => {
-      const aggregate = await take(ctx).backend.get(ref.id)
+      const aggregate = await readableSession(take(ctx), ref.id)
       return aggregate ? mapSession(aggregate) : null
     },
   },

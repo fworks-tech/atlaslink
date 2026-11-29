@@ -26,6 +26,12 @@ test('deploy/aws/router.overrides.yaml mirrors the generated subgraph routes', (
         '(add/rename a subgraph in src/router/support.ts and this committed file must follow)'
     )
     assert.deepEqual(Object.keys(generated), [...SUBGRAPHS], 'every registered subgraph has a route')
+    const propagation = /headers:[\s\S]*?- op: propagate\s+named: Authorization/
+    assert.ok(propagation.test(readFileSync(join(root, 'router.overrides.yaml'), 'utf8')), 'generated overrides must forward Authorization')
+    assert.ok(
+      propagation.test(readFileSync(join(process.cwd(), 'deploy', 'aws', 'router.overrides.yaml'), 'utf8')),
+      'deploy overrides must keep forwarding Authorization'
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
