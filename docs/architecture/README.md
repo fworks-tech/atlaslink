@@ -218,6 +218,11 @@ client ──► Caddy (TLS, routes) ──► cosmo router ──┬──► /
   partial data. The router forwards `Authorization` to subgraphs explicitly
   (`headers.all.request: propagate` in the router overrides; it does not
   forward it by default).
+- **Project authorization**: the `session`, `task`, and `files` subgraphs
+  enforce the same per-project ACL as REST. Non-members read as unknown
+  (`null`/`404`), viewers are read-only (`403` on writes), and collection
+  queries filter before pagination. Legacy ownerless projects and
+  project-less sessions keep their tenant-wide compatibility behavior.
 - **Workspaces**: session files live in git-backed workspace repositories
   (ADR-012), served through the `files` subgraph and the workspace HTTP
   endpoints (session-scoped paths, secret-shaped content refused).
