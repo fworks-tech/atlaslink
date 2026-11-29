@@ -8,6 +8,7 @@
     "dev": "tsx watch src/server.ts",
     "run": "tsx src/server.ts --run",
     "insights": "tsx src/insights.ts",
+    "tenant:migrate": "tsx src/session/migrateTenants.ts",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "test:coverage": "c8 --reporter=text --reporter=lcov node --import tsx --test \"src/**/*.test.ts\"",
     "lint": "eslint src --ext .ts --max-warnings 0",

@@ -174,6 +174,67 @@ Rollback only reaches deployments that already carry the current
 `ATLASLINK_API_URL`. If a bad env value shipped, set it again and redeploy
 instead of rolling back. The BFF no longer uses `ATLASLINK_API_TOKEN`.
 
+## Scenario 7 — Legacy mixed-case tenant migration
+
+#422 requires canonical lowercase tenant IDs. A legacy identity such as `Tenant`
+is rejected before tenant-scoped storage is selected, even though its users,
+sessions, checkpoints, and workspace directories still exist.
+
+Do not lowercase the request or edit rows by hand. The migration command detects
+case collisions, updates every tenant-scoped table and `session_events.event.tenantId`
+in one database transaction, then renames `workspaces/<tenant>` and
+`agent-sessions/<tenant>`.
+
+1. Stop the backend and public services; confirm no other writer is active.
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.aws.yml stop backend router caddy
+   ```
+
+2. While they are stopped, take a manual RDS snapshot and back up the data
+   volume so both backups represent the same recovery point.
+3. Run the read-only dry-run with the same database and data-directory environment:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.aws.yml run --rm backend \
+     npm --silent run tenant:migrate -- --json
+   ```
+
+4. Resolve every reported identity, row-key, directory, or bridge collision. The command
+   exits non-zero and changes nothing when a collision exists. A bridge collision means
+   retained `events.ndjson*` entries already claim the destination tenant: confirm whether
+   they belong to a different previous owner before proceeding.
+5. Apply only after reviewing the plan:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.aws.yml run --rm backend \
+     npm --silent run tenant:migrate -- --apply --json
+   ```
+
+The database commit happens before directory renames. If the command reports
+that directory migration is incomplete, keep the backend stopped and rerun the
+same `--apply` command; completed renames are skipped and the remaining ones are
+retried using the migration journal at the data-directory root. Do not delete or
+edit `.tenant-migration-journal.json` while a migration is incomplete; it records
+which original directories may safely be resumed. The command removes it after
+final verification. Existing JWTs that still carry a mixed-case tenant claim
+must be refreshed by signing in again after the migration.
+
+Verify lowercase `users.tenant_id`, the expected session/project rows, and the
+presence of `data/workspaces/<lowercase-tenant>/<project>`. Start only the
+backend and run an internal access smoke test; then restore public services:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.aws.yml up -d backend
+# After the internal smoke test passes:
+docker compose -f docker-compose.yml -f docker-compose.aws.yml up -d router caddy
+```
+
+To roll back after the database commit, keep the backend stopped and restore
+both the pre-migration database snapshot and the matching data-volume backup.
+Restoring only one can leave tenant rows and workspace/session directories out
+of sync; writes made after those backups will be lost.
+
 ## Monitoring & alerting
 
 **Gap, by design of the free tier:** there is no uptime monitor on
