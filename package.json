@@ -38,7 +38,7 @@
     "@fastify/rate-limit": "^11.2.2",
     "@fastify/websocket": "^11.3.7",
     "@opencode/plugin": "^2.3.2",
-    "agenthood": "^4.4.0",
+    "agenthood": "^4.5.0",
     "better-sqlite3": "^13.2.0",
     "fastify": "^5.12.8",
     "graphql": "^17.1.0",
