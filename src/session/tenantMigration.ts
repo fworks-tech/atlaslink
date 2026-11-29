@@ -164,12 +164,12 @@ function inspectBridgeCollisions(dataDir: string, wanted: Set<string>): TenantMi
   const found = new Map<string, Set<string>>()
   for (const file of BRIDGE_LOG_FILES) {
     const path = join(dataDir, file)
-    if (!existsSync(path)) continue
     let content: string
     try {
       content = readFileSync(path, 'utf8')
-    } catch {
-      continue
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw new Error(`tenant migration cannot verify retained bridge events: ${path}`, { cause: err })
     }
     for (const line of content.split(/\r?\n/)) {
       if (!line) continue

@@ -615,4 +615,34 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
       }
     })
   })
+
+  test(`${dialect}: tenant migration fails closed when retained bridge events cannot be read`, async (t) => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        assert.deepEqual(plan.mappings, [{ from: 'Tenant', to: 'tenant' }])
+
+        const origRead = fs.readFileSync
+        t.mock.method(fs, 'readFileSync', ((path: unknown, ...args: unknown[]) => {
+          if (typeof path === 'string' && path.includes('events.ndjson')) {
+            throw Object.assign(new Error('injected bridge log read failure'), { code: 'EACCES' })
+          }
+          return (origRead as (...callArgs: unknown[]) => unknown)(path, ...args)
+        }) as typeof fs.readFileSync)
+        syncBuiltinESMExports()
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /cannot verify retained bridge events/)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), false)
+
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'Tenant')
+      } finally {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
 }
