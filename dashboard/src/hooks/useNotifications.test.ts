@@ -26,6 +26,16 @@ vi.mock("@/lib/auth", () => ({
 
 type Listener = (msg: { data: string }) => void;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
   closed = false;
@@ -184,5 +194,68 @@ describe("useNotifications stream robustness", () => {
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
     expect(FakeEventSource.instances[1].closed).toBe(false);
     unmount();
+  });
+
+  it("discards an initial snapshot that resolves after the identity changes", async () => {
+    const pending = deferred<unknown>();
+    apiMock.getNotifications.mockImplementationOnce(() => pending.promise);
+    const { result, rerender } = renderHook(() => useNotifications());
+
+    authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
+    rerender();
+    await act(async () => {
+      pending.resolve({
+        ok: true,
+        notifications: NOTIFS,
+        total: 1,
+        unreadCount: 1,
+        unreadBySession: { "ses-a": 1 },
+        limit: 50,
+        offset: 0,
+      });
+      await pending.promise;
+    });
+
+    expect(result.current.notifications).toHaveLength(0);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.unreadBySession).toEqual({});
+    expect(result.current.error).toBeNull();
+  });
+
+  it("discards refresh snapshots and errors from a previous identity", async () => {
+    const { result, rerender } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    const snapshot = deferred<unknown>();
+    const failure = deferred<unknown>();
+    apiMock.getNotifications
+      .mockImplementationOnce(() => snapshot.promise)
+      .mockImplementationOnce(() => failure.promise);
+    let snapshotRefresh!: Promise<void>;
+    let failedRefresh!: Promise<void>;
+    act(() => {
+      snapshotRefresh = result.current.refresh();
+      failedRefresh = result.current.refresh();
+    });
+
+    authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
+    rerender();
+    await act(async () => {
+      snapshot.resolve({
+        ok: true,
+        notifications: NOTIFS,
+        total: 1,
+        unreadCount: 1,
+        unreadBySession: { "ses-a": 1 },
+        limit: 50,
+        offset: 0,
+      });
+      failure.reject(new Error("old identity failure"));
+      await Promise.all([snapshotRefresh, failedRefresh]);
+    });
+
+    expect(result.current.notifications).toHaveLength(0);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.unreadBySession).toEqual({});
+    expect(result.current.error).toBeNull();
   });
 });
