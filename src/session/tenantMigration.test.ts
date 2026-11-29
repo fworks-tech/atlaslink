@@ -534,4 +534,53 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
       }
     })
   })
+
+  test(`${dialect}: tenant migration retries after a post-rename sync failure`, async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('directory sync is a no-op on Windows')
+      return
+    }
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        const origOpen = fs.openSync
+        t.mock.method(fs, 'openSync', ((path: unknown, ...args: unknown[]) => {
+          if (typeof path === 'string' && (path.endsWith('workspaces') || path.endsWith('agent-sessions'))) {
+            throw new Error('injected post-rename sync failure')
+          }
+          return (origOpen as (...callArgs: unknown[]) => unknown)(path, ...args)
+        }) as typeof fs.openSync)
+        syncBuiltinESMExports()
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /directory migration incomplete/)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
+
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+        const synced: string[] = []
+        const retryOpen = fs.openSync
+        t.mock.method(fs, 'openSync', ((path: unknown, ...args: unknown[]) => {
+          if (typeof path === 'string' && (path.endsWith('workspaces') || path.endsWith('agent-sessions'))) {
+            synced.push(path)
+          }
+          return (retryOpen as (...callArgs: unknown[]) => unknown)(path, ...args)
+        }) as typeof fs.openSync)
+        syncBuiltinESMExports()
+        const retry = await inspectTenantMigration(db, dataDir)
+        assert.deepEqual(retry.mappings, [])
+        await applyTenantMigration(db, dataDir, retry)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), false)
+        assert.equal(hasExactEntry(join(dataDir, 'workspaces', 'tenant')), true)
+        assert.equal(hasExactEntry(join(dataDir, 'agent-sessions', 'tenant')), true)
+        assert.ok(synced.some((path) => path.endsWith('workspaces')))
+        assert.ok(synced.some((path) => path.endsWith('agent-sessions')))
+      } finally {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
 }
