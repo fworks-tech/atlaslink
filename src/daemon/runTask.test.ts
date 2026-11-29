@@ -4,7 +4,7 @@ import { TaskRegistry, type Session } from '../tasks/taskRegistry'
 import { runSession, type AppLike } from './runTask'
 import type { RunEvent } from 'agenthood/dist/core/RunEventBus.js'
 import { AskHumanSignal } from 'agenthood/dist/tools/human/AskHumanTool.js'
-import { AtlasCheckpointStore } from '../session/checkpointStore'
+import { AtlasCheckpointStore, SANDBOX_POLICY } from '../session/checkpointStore'
 import { SessionStore } from '../session/sessionStore'
 import type { SessionBackend } from '../session/sessionBackend'
 
@@ -26,6 +26,9 @@ function fakeApp(
         return () => {
           void listeners.delete(fn)
         }
+      },
+      emit(event: RunEvent) {
+        for (const fn of [...listeners]) fn(event)
       },
     },
     runner: {
@@ -60,7 +63,7 @@ test('runSession replays bus events then finalizes a succeeded session', async (
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => app,
     onEvent: (event) => received.push(event),
   })
@@ -71,6 +74,94 @@ test('runSession replays bus events then finalizes a succeeded session', async (
   assert.equal(finished.durationMs, 7)
   assert.ok(finished.startedAt)
   assert.ok(finished.finishedAt)
+})
+
+test('runSession forwards the isolated root and sandboxed config to the runtime', async () => {
+  const registry = new TaskRegistry()
+  const app = fakeApp()
+  let seenRoot = ''
+  let seenConfig: unknown
+  app.runner.runMemberTask = async (_member, _prompt, config) => {
+    seenConfig = config
+    return { output: 'done', durationMs: 1 }
+  }
+
+  const finished = await runSession({
+    registry,
+    session: baseSession(registry),
+    config: { mcpServers: { filesystem: { command: 'mcp-server' } } },
+    projectRoot: '/sandbox/ses-isolated',
+    createApp: async ({ projectRoot }) => {
+      seenRoot = projectRoot
+      return app
+    },
+  })
+
+  assert.equal(finished.status, 'succeeded')
+  assert.equal(seenRoot, '/sandbox/ses-isolated')
+  assert.deepEqual((seenConfig as { mcpServers?: unknown }).mcpServers, {})
+})
+
+test('runSession injects a safe checkpoint store when the host omits one', async () => {
+  const registry = new TaskRegistry()
+  const app = fakeApp()
+  let seenStore: unknown
+  await runSession({
+    registry,
+    session: baseSession(registry),
+    projectRoot: '/sandbox/ses-checkpoint',
+    config: {},
+    createApp: async ({ checkpointStore }) => {
+      seenStore = checkpointStore
+      return app
+    },
+  })
+  assert.ok(seenStore instanceof AtlasCheckpointStore)
+})
+
+test('runSession audits forbidden tools and path-guard failures as tool.denied', async () => {
+  const registry = new TaskRegistry()
+  const app = fakeApp({
+    events: [
+      { type: 'tool.called', step: 1, name: 'write_file', args: { path: 'x' } },
+      { type: 'tool.called', step: 2, name: 'read_file', args: JSON.stringify({ path: '../x' }) },
+      { type: 'tool.result', step: 2, name: 'read_file', output: 'Error: Path traversal denied: "../x"', durationMs: 1 },
+    ],
+  })
+  const seen: RunEvent[] = []
+
+  await runSession({
+    registry,
+    session: baseSession(registry),
+    projectRoot: process.cwd(),
+    config: {},
+    createApp: async () => app,
+    onEvent: (event) => seen.push(event),
+  })
+
+  const denied = seen.filter((event) => event.type === 'tool.denied')
+  assert.deepEqual(denied.map((event) => event.name), ['write_file', 'read_file'])
+  assert.ok(denied.every((event) => event.reason.includes('sandbox')))
+})
+
+test('ordinary tool output cannot forge a path-denial audit event', async () => {
+  const registry = new TaskRegistry()
+  const app = fakeApp({
+    events: [
+      { type: 'tool.called', executionId: 'exec-safe', step: 1, name: 'read_file', args: JSON.stringify({ path: 'inside.txt' }) },
+      { type: 'tool.result', executionId: 'exec-safe', step: 1, name: 'read_file', output: 'Error: Path traversal denied: this is ordinary file content', durationMs: 1 },
+    ],
+  })
+  const seen: RunEvent[] = []
+  await runSession({
+    registry,
+    session: baseSession(registry),
+    projectRoot: process.cwd(),
+    config: {},
+    createApp: async () => app,
+    onEvent: (event) => seen.push(event),
+  })
+  assert.equal(seen.some((event) => event.type === 'tool.denied'), false)
 })
 
 test('runSession maps a custom agent to its base member via resolveMember', async () => {
@@ -91,7 +182,7 @@ test('runSession maps a custom agent to its base member via resolveMember', asyn
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     resolveMember: async (name) => (name === 'reviewer' ? 'the-reviewer' : name),
     createApp: async () => capturing,
   })
@@ -110,7 +201,7 @@ test('runSession marks a session failed when the member throws', async () => {
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => app,
   })
 
@@ -130,7 +221,7 @@ test('runSession finalizes failed even when the bus subscribers throw', async ()
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => app,
     onEvent: () => {
       throw new Error('subscriber exploded')
@@ -147,14 +238,14 @@ test('runSession unsubscribes from the bus after the run finishes', async () => 
   await runSession({
     registry,
     session: baseSession(registry),
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => app,
     onEvent: () => {},
   })
   await runSession({
     registry,
     session: baseSession(registry),
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => app,
     onEvent: () => {},
   })
@@ -170,7 +261,7 @@ test('runSession fails the session when createContext rejects', async () => {
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => { throw new Error('provider key missing') },
   })
 
@@ -189,7 +280,7 @@ test('runSession parks the session on AskHumanSignal and releases the slot', asy
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     createApp: async () => app,
   })
 
@@ -211,8 +302,9 @@ test('runSession finalizes CANCELLED the moment a steer aborts the in-flight run
   })
   const app = fakeApp({})
   app.runner.runMemberTask = () => orphan
+  const seen: RunEvent[] = []
 
-  const run = runSession({ registry, session, config: {}, createApp: async () => app })
+  const run = runSession({ registry, session, config: {}, projectRoot: '/sandbox', createApp: async () => app, onEvent: (event) => seen.push(event) })
   // let the run attach its controller, then steer mid-flight
   await new Promise((r) => setTimeout(r, 10))
   assert.equal(registry.abort(session.id), true)
@@ -220,12 +312,15 @@ test('runSession finalizes CANCELLED the moment a steer aborts the in-flight run
   const finished = await run
   assert.equal(finished.status, 'cancelled')
   assert.ok(finished.finishedAt)
-  assert.equal(app.listenerCount(), 0)
+  assert.equal(app.listenerCount(), 1, 'audit stays attached until the orphan settles')
+  app.events.emit({ type: 'reasoning', executionId: 'exec-1', member: 'the-architect', timestamp: new Date().toISOString(), step: 1, content: 'still running' })
+  assert.equal(seen.at(-1)?.type, 'reasoning')
 
   // the orphaned provider call completes later — its output is discarded and
   // the terminal state stands (no late succeed, no unhandled rejection)
   releaseOrphan({ output: 'too late', durationMs: 1 })
   await new Promise((r) => setTimeout(r, 10))
+  assert.equal(app.listenerCount(), 0)
   assert.equal(registry.get(session.id)!.status, 'cancelled')
   assert.equal(registry.get(session.id)!.output, undefined)
 })
@@ -240,15 +335,17 @@ test('runSession suppresses a late AskHumanSignal from the aborted orphan', asyn
   const app = fakeApp({})
   app.runner.runMemberTask = () => orphan
 
-  const run = runSession({ registry, session, config: {}, createApp: async () => app })
+  const run = runSession({ registry, session, config: {}, projectRoot: '/sandbox', createApp: async () => app })
   await new Promise((r) => setTimeout(r, 10))
   registry.abort(session.id)
   assert.equal((await run).status, 'cancelled')
+  assert.equal(app.listenerCount(), 1)
 
   // the orphan parks into the void — a late park must not resurrect a
   // cancelled session, and the rejection must not go unhandled
   rejectOrphan(new AskHumanSignal({ question: 'Late?' }))
   await new Promise((r) => setTimeout(r, 10))
+  assert.equal(app.listenerCount(), 0)
   assert.equal(registry.get(session.id)!.status, 'cancelled')
   assert.equal(registry.get(session.id)!.question, undefined)
 })
@@ -266,7 +363,8 @@ function liveCheckpoint(id: string, step: number): Parameters<AtlasCheckpointSto
     status: 'running',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
-  }
+    atlaslinkSandbox: SANDBOX_POLICY,
+  } as Parameters<AtlasCheckpointStore['save']>[0]
 }
 
 test('runSession persists the live checkpoint row on park', async () => {
@@ -280,7 +378,7 @@ test('runSession persists the live checkpoint row on park', async () => {
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     checkpointStore: checkpoints,
     createApp: async () => app,
   })
@@ -305,7 +403,7 @@ test('runSession still parks when the checkpoint persist fails', async () => {
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     checkpointStore: checkpoints,
     createApp: async () => app,
   })
@@ -330,7 +428,7 @@ test('runSession forwards the resume link to the runner after hydrating', async 
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     checkpointStore: checkpoints,
     resume: { checkpointId: 'cor-orig', reply: 'us-east' },
     createApp: async () => app,
@@ -343,7 +441,8 @@ test('runSession forwards the resume link to the runner after hydrating', async 
   assert.equal(checkpoints.load('cor-orig')?.step, 5)
 })
 
-test('runSession degrades to a fresh run when the checkpoint row is gone', async () => {  const registry = new TaskRegistry()
+test('runSession degrades to a fresh run when the checkpoint row is gone', async () => {
+  const registry = new TaskRegistry()
   const session = baseSession(registry)
   const checkpoints = new AtlasCheckpointStore(new SessionStore())
   const app = fakeApp({})
@@ -356,9 +455,36 @@ test('runSession degrades to a fresh run when the checkpoint row is gone', async
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     checkpointStore: checkpoints,
     resume: { checkpointId: 'cor-gone', reply: 'us-east' },
+    createApp: async () => app,
+  })
+
+  assert.equal(seen, undefined)
+  assert.equal(finished.status, 'succeeded')
+  assert.equal(finished.output, 'fresh')
+})
+
+test('runSession degrades legacy checkpoints to a fresh contained run', async () => {
+  const registry = new TaskRegistry()
+  const session = baseSession(registry)
+  const backend = new SessionStore()
+  await backend.saveCheckpoint('cor-legacy', 'ses-old', JSON.stringify({ step: 5, activatedSkills: ['old'] }))
+  const checkpoints = new AtlasCheckpointStore(backend)
+  const app = fakeApp({})
+  let seen: unknown = 'unset'
+  app.runner.runMemberTask = (async (...args: unknown[]) => {
+    seen = args[3]
+    return { output: 'fresh', durationMs: 1 }
+  }) as typeof app.runner.runMemberTask
+
+  const finished = await runSession({
+    registry,
+    session,
+    config: {}, projectRoot: '/sandbox',
+    checkpointStore: checkpoints,
+    resume: { checkpointId: 'cor-legacy', reply: 'us-east' },
     createApp: async () => app,
   })
 
@@ -378,7 +504,7 @@ test('runSession re-park of a resumed run persists under the lineage id', async 
   const finished = await runSession({
     registry,
     session,
-    config: {},
+    config: {}, projectRoot: '/sandbox',
     checkpointStore: checkpoints,
     resume: { checkpointId: 'cor-orig', reply: 'us-east' },
     createApp: async () => app,

@@ -60,6 +60,16 @@ test('fail marks the session failed with the error', () => {
   assert.equal(failed.durationMs, 5)
 })
 
+test('failSetup finalizes a queued session when pre-run setup fails', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'the-reviewer', prompt: 'review', persisted: true })
+  const failed = registry.failSetup(session.id, { error: 'aggregate unavailable' })
+  assert.equal(failed.status, SessionStatus.FAILED)
+  assert.equal(failed.error, 'aggregate unavailable')
+  assert.equal(failed.startedAt, undefined)
+  assert.ok(failed.finishedAt)
+})
+
 test('get has and list reflect the stored sessions', () => {
   const registry = new TaskRegistry()
   const a = registry.create({ member: 'the-scribe', prompt: 'one' })

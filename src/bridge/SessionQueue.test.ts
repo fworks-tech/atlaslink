@@ -134,6 +134,33 @@ test('a failed session emits session.failed (terminal-from-registry)', async () 
   }
 })
 
+test('a rejected runner does not reject the pump or starve later sessions', async () => {
+  const dir = tmpDataDir()
+  try {
+    const store = await EventLogStore.open(dir)
+    const broadcaster = new EventBroadcaster(store)
+    const registry = makeRegistry({ bad: SessionStatus.FAILED, good: SessionStatus.SUCCEEDED })
+    const ran: string[] = []
+    const queue = new SessionQueue({
+      broadcaster,
+      registry,
+      runner: async (id) => {
+        ran.push(id)
+        if (id === 'bad') throw new Error('runner failed before finalizing')
+      },
+    })
+
+    queue.declareSession({ id: 'bad', correlationId: 'cor-bad', task: { member: 'm' } })
+    queue.declareSession({ id: 'good', correlationId: 'cor-good', task: { member: 'm' } })
+    await waitFor(() => ran.length === 2, 'both runners to be attempted')
+
+    assert.deepEqual(ran, ['bad', 'good'])
+    assert.equal(queue.pending, 0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('session.* events carry the session payload per spec §4', async () => {
   const dir = tmpDataDir()
   try {

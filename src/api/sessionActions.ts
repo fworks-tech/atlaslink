@@ -6,7 +6,7 @@ import type { BridgeEnvelope } from '../bridge/EventLogStore'
 import type { SessionQueue } from '../bridge/SessionQueue'
 import type { TaskRegistry } from '../tasks/taskRegistry'
 import { log } from '../log'
-import { checkpointIdFor } from '../session/checkpointStore'
+import { checkpointIdFor, isCompatibleCheckpoint } from '../session/checkpointStore'
 import { ASK_HUMAN_MAX_CONTEXT_LENGTH, ASK_HUMAN_MAX_QUESTION_LENGTH } from 'agenthood/dist/tools/human/AskHumanTool.js'
 import { fanoutNotifications, recipientsForMessage, threadParticipantIds, type MentionDirectory } from './notify'
 
@@ -159,8 +159,19 @@ async function spawnResumeFollowup(
   const followupCorrelationId = `cor-${randomUUID()}`
   const at = new Date().toISOString()
   const checkpointId = checkpointIdFor(original.correlationId)
-  const checkpoint = await deps.backend.loadCheckpoint(checkpointId)
-  const resume = checkpoint ? { checkpointId, reply: sanitizeResumeReply(content) } : undefined
+  let checkpoint = null
+  try {
+    checkpoint = await deps.backend.loadCheckpoint(checkpointId)
+  } catch (err) {
+    log.warn('checkpoint read failed; reply falls back to a fresh follow-up', {
+      sessionId,
+      checkpointId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+  const resume = checkpoint && checkpoint.sessionId === sessionId && isCompatibleCheckpoint(checkpoint.data, checkpointId)
+    ? { checkpointId, reply: sanitizeResumeReply(content) }
+    : undefined
   const prompt = resume
     ? original.task.prompt
     : foldReplyPrompt(original.task.prompt, original.question?.question ?? '', original.question?.context, content)
@@ -183,6 +194,7 @@ async function spawnResumeFollowup(
       prompt,
       ...(resumeProvider !== undefined ? { provider: resumeProvider } : {}),
       tenantId,
+      persisted: true,
       id: followupId,
       correlationId: followupCorrelationId,
       ...(resume ? { resume } : {}),
@@ -277,6 +289,7 @@ export async function askFollowup(
       prompt,
       ...(resumeProvider !== undefined ? { provider: resumeProvider } : {}),
       tenantId,
+      persisted: true,
       id: followupId,
       correlationId: followupCorrelationId,
     })

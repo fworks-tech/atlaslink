@@ -88,7 +88,12 @@ export class SessionQueue {
         this.consecutiveInteractive = next.lane === 'interactive' ? this.consecutiveInteractive + 1 : 0
         const sessionId = next.id
         this.#emit('session.started', sessionId, started, SessionStatus.RUNNING)
-        await this.runner(sessionId)
+        try {
+          await this.runner(sessionId)
+        } catch {
+          // The runner owns lifecycle finalization; a rejected setup must not
+          // reject the fire-and-forget pump or starve every later session.
+        }
         const final = this.registry.get(sessionId)
         if (!final) continue
         if (final.status === SessionStatus.SUCCEEDED) {

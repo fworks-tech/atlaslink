@@ -36,6 +36,7 @@ export class TaskRegistry {
     prompt: string
     provider?: string
     tenantId?: string
+    persisted?: boolean
     id?: string
     correlationId?: string
     resume?: { checkpointId: string; reply: string }
@@ -52,6 +53,7 @@ export class TaskRegistry {
       status: SessionStatus.QUEUED,
       task: { member: params.member, prompt: params.prompt, ...(params.provider ? { provider: params.provider } : {}) },
       ...(params.tenantId !== undefined ? { tenantId: params.tenantId } : {}),
+      persisted: params.persisted === true,
       createdAt: new Date().toISOString(),
       startedAt: undefined,
       finishedAt: undefined,
@@ -181,6 +183,16 @@ export class TaskRegistry {
     return session
   }
 
+  failSetup(id: string, { error }: { error: string }): Session {
+    const session = this.#sessions.get(id)
+    if (!session) throw new Error(`unknown session "${id}"`)
+    TaskRegistry.#assert(session.status, 'fail setup for')
+    session.status = SessionStatus.FAILED
+    session.error = error
+    session.finishedAt = new Date().toISOString()
+    return session
+  }
+
   fail(id: string, { error, durationMs }: { error: string; durationMs?: number }): Session {
     const session = this.#sessions.get(id)
     if (!session) throw new Error(`unknown session "${id}"`)
@@ -202,6 +214,8 @@ export interface Session {
   task: { member: string; prompt: string; provider?: string }
   /** Tenant the session was created in; stamped on bridge envelopes. */
   tenantId?: string
+  /** True when a durable aggregate must exist before execution. */
+  persisted: boolean
   createdAt: string
   startedAt: string | undefined
   finishedAt: string | undefined

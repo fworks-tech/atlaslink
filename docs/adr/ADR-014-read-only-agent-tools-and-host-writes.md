@@ -1,0 +1,88 @@
+# ADR-014: Read-Only Agent Tools with Host-Mediated Workspace Writes
+
+**Date:** 2026-11-29
+**Status:** Accepted
+**Issue:** #421
+
+---
+
+## Context
+
+Atlaslink sessions shared the daemon's global `process.cwd()` with Agenthood.
+Project/tenant binding was applied only after execution, when fenced output was
+committed into a project workspace. Standard members could therefore read or
+overwrite daemon source, credentials, Agenthood state, and other tenants'
+workspaces. Agenthood 4.5.0 adds MCP child processes but still has no general
+per-call filesystem permission hook or whole-agent sandbox.
+
+The existing `atlaslink:write` fence already provides a host-mediated write
+channel with path validation, secret-shape rejection, symlink checks, and a
+per-workspace lock. Keeping direct write tools enabled would require OS-level
+isolation to be safe against symlink parents, git hooks/filters, skill scripts,
+and future tool drift.
+
+## Decision
+
+1. **Per-session root:** project sessions execute with
+   `<dataDir>/workspaces/<tenant>/<project>` as `context.project.localPath`.
+   Project-less sessions use `<dataDir>/agent-sessions/<tenant>/<sessionId>`.
+   The daemon never calls `process.chdir`.
+2. **Read-only model tools:** contained sessions expose only `read_file`,
+   `explain_code`, and `ask_human`. The host replaces `read_file` with a policy-aware
+   implementation that rejects reserved metadata, credential-shaped paths, symlink
+   escapes, and Windows short aliases. Write, search, delegation, skill activation,
+   skill scripts, MCP, remote catalogs, debug dumps, and Sentry are disabled.
+3. **Host-mediated writes:** `atlaslink:write` is the only model-driven file
+   persistence path. Reserved control paths (`.agenthood`, `.agents`, `.claude`,
+   `.githooks`, root `skills`, `.gitignore`, `.gitattributes`, `.gitmodules`)
+   are rejected.
+4. **Tenant-correct runtime:** each run uses a tenant-scoped backend for aggregate
+   reads/writes, custom-agent lookup, cost accounting, and checkpoints.
+5. **Checkpoint policy:** new checkpoints are stamped `read-only-v1`, carry no
+   activated skills, and are validated against the complete runner schema before
+   resume. Legacy/malformed checkpoints degrade to a fresh run with the folded Q&A
+   prompt; valid checkpoints resume from history and are consumed once.
+6. **Audit:** forbidden tool calls and path-guard failures are emitted as
+   `tool.denied` in addition to the original runtime event.
+7. **Workspace hardening:** `.agenthood` and credential-shaped paths are excluded
+   from both baseline and normal staging, regardless of gitignore negation.
+   Existing repositories are upgraded without discarding user entries. Host
+   initialization recursively rejects symlinked `.git`/`.agenthood` metadata,
+   replaces tenant-controlled runtime config with host-safe defaults, removes
+   executable git config (hooks/fsmonitor/filters/includes), sanitizes the Git
+   environment case-insensitively, and commits with `--no-verify`.
+8. **Telemetry compatibility:** the host writes an observability config pointing
+   traces at the existing global trace file, so the insights subgraph keeps
+   working while project memory/decisions/provenance stay in the workspace.
+
+## Alternatives Considered
+
+| Option | Pros | Cons | Why Rejected |
+|--------|------|------|--------------|
+| Keep direct write tools and only change cwd | Small diff; agents can code directly | Symlink-parent writes, search escapes, git hooks/filters, skill/MCP processes remain | Not a security boundary |
+| OS/container sandbox for every member tool | Strong isolation | New runtime, image, volume and lifecycle requirements | Separate phase; too large for #421 |
+| Read-only tools + fenced writes (chosen) | Uses existing audited writer; closes model-driven host escape paths | Capability reduction; same-project sessions still share committed state | Smallest complete containment without OS changes |
+
+## Consequences
+
+- Standard agents can analyze/read and propose fenced writes, but cannot directly
+  edit files or run scripts in Atlaslink-hosted sessions.
+- Same-project sessions still share the committed workspace; the host writer
+  serializes finalization, not every model read.
+- Agenthood metrics/trajectories and other internals that still use global cwd are
+  trusted host telemetry, not a model-controlled filesystem capability.
+- This is application-level containment, not an OS sandbox. Hard links, adversarial
+  filesystem races, compromised pre-existing workspaces, and provider-side behavior
+  remain follow-up hardening work.
+- Project-less execution roots need a cleanup/TTL policy in a later issue. The
+  one-shot CLI therefore starts without the caller's repository context; tasks
+  that need files must run through a project-bound daemon session.
+
+## References
+
+- Issue #421
+- ADR-012 (git-backed workspace and host-mediated writes)
+- `src/daemon/sessionSandbox.ts`
+- `src/daemon/runTask.ts`
+- `src/daemon/sessionWrites.ts`
+- `src/workspace/infrastructure/git.ts`

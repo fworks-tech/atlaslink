@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import { availableProviders, loadDaemonConfig, resolveSessionConfig, type ProviderChoice } from './config'
 import type { DaemonConfig } from './config'
@@ -9,6 +10,7 @@ import { TaskRegistry, msg } from './tasks/taskRegistry'
 import { log as logger } from './log'
 import { isKnownMember } from './members'
 import { runSession } from './daemon/runTask'
+import { prepareSessionRoot } from './daemon/sessionSandbox'
 import { finalizeWorkspace } from './daemon/sessionWrites'
 import { workspaceRootFor } from './workspace'
 import { EventLogStore } from './bridge/EventLogStore'
@@ -22,10 +24,11 @@ import { PostgresBackend } from './session/postgresBackend'
 import { SessionStore } from './session/sessionStore'
 import { AtlasCheckpointStore, checkpointIdFor } from './session/checkpointStore'
 import type { SessionBackend } from './session/sessionBackend'
-import type { SessionDelta, AskHumanQuestion } from './session/types'
+import type { Session as AggregateSession, SessionDelta, AskHumanQuestion } from './session/types'
 import type { BridgeEnvelope } from './bridge/EventLogStore'
 import { VersionConflictError } from './session/types'
 import { registerTaskRoutes } from './api/tasks'
+import { foldReplyPrompt } from './api/sessionActions'
 import { registerCostRoutes } from './api/cost'
 import { registerProjectRoutes } from './api/projects'
 import { registerAgentRoutes } from './api/agents'
@@ -107,26 +110,38 @@ function friendlyKeyError(err: unknown): string {
 async function runOnce({ config, member, task }: { config: LLMConfig; member: string; task: string }): Promise<boolean> {
   const registry = new TaskRegistry()
   const session = registry.create({ member, prompt: task, tenantId: DEFAULT_TENANT_ID })
-  logger.info('session created', { correlationId: session.correlationId, member: session.task.member })
-  const finished = await runSession({
-    registry,
-    session,
-    config,
-    onEvent: (event: RunEvent) => {
-      logger.info('run event', {
-        correlationId: session.correlationId,
-        type: event.type,
-        ...('step' in event ? { step: (event as { step: number }).step } : {}),
-        ...('name' in event ? { name: (event as { name: string }).name } : {}),
-      })
-    },
-  })
-  if (finished.status === 'succeeded') {
-    console.log(`\n✔ ${finished.task.member} result:\n${finished.output}\n`)
-    return true
+  const dataDir = mkdtempSync(join(tmpdir(), 'atlaslink-cli-'))
+  try {
+    const projectRoot = await prepareSessionRoot({
+      dataDir,
+      tenantId: DEFAULT_TENANT_ID,
+      sessionId: session.id,
+      tracePath: resolve(process.cwd(), '.agenthood', 'traces', 'traces.ndjson'),
+    })
+    logger.info('session created', { correlationId: session.correlationId, member: session.task.member })
+    const finished = await runSession({
+      registry,
+      session,
+      projectRoot,
+      config,
+      onEvent: (event: RunEvent) => {
+        logger.info('run event', {
+          correlationId: session.correlationId,
+          type: event.type,
+          ...('step' in event ? { step: (event as { step: number }).step } : {}),
+          ...('name' in event ? { name: (event as { name: string }).name } : {}),
+        })
+      },
+    })
+    if (finished.status === 'succeeded') {
+      console.log(`\n✔ ${finished.task.member} result:\n${finished.output}\n`)
+      return true
+    }
+    console.error(`\n✘ ${finished.task.member} failed: ${finished.error}\n`)
+    return false
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
   }
-  console.error(`\n✘ ${finished.task.member} failed: ${finished.error}\n`)
-  return false
 }
 
 /**
@@ -392,33 +407,53 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
   const log = await EventLogStore.open(config.dataDir, { maxBytes: 10 * 1024 * 1024 })
   const broadcaster = new EventBroadcaster(log)
   const sse = new SseHandler(log, broadcaster)
-  // one checkpoint mirror per daemon: the runner saves into it live, park
-  // persists it, and a reply follow-up hydrates it back for a true resume
-  const checkpoints = new AtlasCheckpointStore(backend)
-
   const queue = new SessionQueue({
     broadcaster,
-     registry,
-     runner: async (sessionId) => {
+    registry,
+    runner: async (sessionId) => {
        const session = registry.get(sessionId)!
-       // One aggregate read per run resolves the tenant for the cost counter
-       // and every mirror/bridge envelope below. /runs has no store row, so
-       // fall back to the registry copy stamped at creation.
-       const seed = await backend.get(sessionId).catch(() => null)
-       const tenantId = seed?.tenantId ?? session.tenantId ?? DEFAULT_TENANT_ID
+       // The registry carries the server-stamped tenant even when /runs has no
+       // aggregate yet; every store operation below stays in that tenant.
+       const tenantId = session.tenantId ?? DEFAULT_TENANT_ID
+       const runBackend = backendForTenant(backend, tenantId)
+       const checkpoints = new AtlasCheckpointStore(runBackend)
+       let seed: AggregateSession | null = null
+       if (session.persisted) {
+         for (let attempt = 0; attempt < 2; attempt++) {
+           try {
+             seed = await runBackend.get(sessionId)
+             if (!seed) throw new Error('persisted session aggregate is missing')
+             break
+           } catch (err) {
+             if (attempt === 1) {
+               registry.failSetup(session.id, { error: msg(err) })
+               logger.error('session aggregate read failed', { sessionId, error: msg(err) })
+               return
+             }
+           }
+         }
+       }
        // Mirror lifecycle into the store so GET /tasks read the live aggregate.
        // /runs-created sessions live only in the registry — the store stays the
        // /tasks surface, so a missing aggregate is skipped, not invented. A
        // cancelled aggregate is final: never overwrite it with the run outcome.
-       const mirror = async (delta: SessionDelta): Promise<void> => {
-         const current = await backend.get(sessionId)
-         if (!current || current.status === 'cancelled') return
-         try {
-           await backend.readModifyWrite(sessionId, current.version, () => [{ ...delta, tenantId }])
-         } catch (err) {
-           if (!(err instanceof VersionConflictError)) throw err
-           // a cancel landed between read and write — the aggregate moved on,
-           // and the store already reflects the terminal decision; mirror drops
+       const mirror = async (delta: SessionDelta, opts?: { retry?: boolean }): Promise<void> => {
+         for (let attempt = 0; ; attempt++) {
+           const current = await runBackend.get(sessionId)
+           if (!current || current.status === 'cancelled') return
+           try {
+             await runBackend.readModifyWrite(sessionId, current.version, () => [{ ...delta, tenantId }])
+             return
+           } catch (err) {
+             if (!(err instanceof VersionConflictError)) throw err
+             if (opts?.retry) {
+               if (attempt < 2) continue
+               throw err
+             }
+             // a cancel landed between read and write — the aggregate moved on,
+             // and the store already reflects the terminal decision; mirror drops
+             return
+           }
          }
        }
         const at = (): string => new Date().toISOString()
@@ -433,27 +468,48 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
         // pending member mirror must never race a session.succeeded/failed
         // commit, whose conflict the mirror helper silently drops
         let memberMirror = Promise.resolve()
-        const costBackend = backendForTenant(backend, tenantId)
+        const costBackend = runBackend
         const costFallbackDay = seed?.createdAt
+        let resume = session.resume
         try {
-          await mirror({ type: 'session.running', correlationId: session.correlationId, at: at() })
-          let resume = session.resume
           if (resume) {
-            const hydrated = await checkpoints.hydrate(resume.checkpointId).catch(() => false)
-            if (hydrated) {
-              const followup = await backend.get(sessionId).catch(() => null)
-              const original = followup?.resumeOf
-                ? await backend.get(followup.resumeOf).catch(() => null)
-                : null
-              if (original) await checkpoints.drop(checkpointIdFor(original.correlationId)).catch(() => undefined)
-            } else {
+            const followup = await runBackend.get(sessionId)
+            if (!followup?.resumeOf) throw new Error('resume follow-up aggregate is missing')
+            const original = await runBackend.get(followup.resumeOf)
+            if (!original) throw new Error('resume original aggregate is missing')
+            const fallbackPrompt = foldReplyPrompt(
+              original.task.prompt,
+              original.question?.question ?? '',
+              original.question?.context,
+              resume.reply
+            )
+            // hydrateForResume keeps the live mirror for runSession and consumes
+            // only the durable row, so a stale resume cannot replay the same work.
+            const hydrated = await checkpoints.hydrateForResume(resume.checkpointId).catch(() => false)
+            if (!hydrated) {
               logger.info('resume checkpoint gone; follow-up runs fresh', { sessionId, checkpointId: resume.checkpointId })
+              session.task.prompt = fallbackPrompt
+              await mirror({ type: 'session.steer', correlationId: session.correlationId, at: at(), message: fallbackPrompt }, { retry: true })
               resume = undefined
             }
           }
+          await mirror({ type: 'session.running', correlationId: session.correlationId, at: at() })
+          const projectRoot = await prepareSessionRoot({
+            dataDir: log.dataDir,
+            tenantId,
+            projectId: seed?.projectId,
+            sessionId,
+            tracePath: resolve(process.cwd(), '.agenthood', 'traces', 'traces.ndjson'),
+          }).catch((err) => {
+            logger.error('session sandbox setup failed', { sessionId, error: msg(err) })
+            registry.failSetup(session.id, { error: `session sandbox setup failed: ${msg(err)}` })
+            return undefined
+          })
+          if (!projectRoot) throw new Error('session sandbox setup failed')
           await runSession({
             registry,
             session,
+            projectRoot,
             // custom agents execute as their base member — the persona already
             // rides the stored prompt, so the registry/store keep the custom
             // name for display while the runtime sees a canonical member.
@@ -494,6 +550,11 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
             correlationId: session.correlationId,
             error: msg(err),
           })
+          try {
+            registry.failSetup(session.id, { error: msg(err) })
+          } catch {
+            // runSession already finalized, or the failure happened after a terminal mirror
+          }
         }
         await memberMirror
          const final = registry.get(sessionId)!
@@ -510,15 +571,15 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
         }).catch((err) => logger.warn('workspace finalize failed', { sessionId, error: msg(err) }))
         if (final.status === 'succeeded') {
           await mirror({ type: 'session.succeeded', correlationId: final.correlationId, at: at(), output: final.output, durationMs: final.durationMs })
-          await dropCheckpoint(final.correlationId)
+          await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
         } else if (final.status === 'failed') {
           await mirror({ type: 'session.failed', correlationId: final.correlationId, at: at(), error: final.error, durationMs: final.durationMs })
-          await dropCheckpoint(final.correlationId)
+          await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
         } else if (final.status === 'cancelled') {
           // a steered/interrupted run: the abort race finalized CANCELLED and
           // freed the slot — mirror it so the aggregate stops reading running
           await mirror({ type: 'session.cancelled', correlationId: final.correlationId, at: at() })
-          await dropCheckpoint(final.correlationId)
+          await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
         } else if (final.status === 'parked') {
           // the worker returned on AskHumanSignal — slot free, question in hand.
           // Park is the most time-sensitive transition, so it fans out live

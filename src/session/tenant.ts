@@ -4,7 +4,7 @@ export { DEFAULT_TENANT_ID }
 
 export const TENANT_ID_HEADER = 'x-tenant-id'
 
-const TENANT_ID_PATTERN = /^[a-z0-9_-]{1,64}$/i
+const TENANT_ID_PATTERN = /^[a-z0-9_-]{1,64}$/
 
 export function isValidTenantId(value: string): boolean {
   return TENANT_ID_PATTERN.test(value)
@@ -20,7 +20,10 @@ export function resolveTenantIdFromAuth(
   authTenantId: string | undefined,
   headers: Record<string, string | string[] | undefined>
 ): { tenantId: string; error: string | null } {
-  if (authTenantId) {
+  if (authTenantId !== undefined) {
+    if (typeof authTenantId !== 'string' || !isValidTenantId(authTenantId)) {
+      return { tenantId: typeof authTenantId === 'string' ? authTenantId : DEFAULT_TENANT_ID, error: INVALID_TENANT_ERROR }
+    }
     // Auth is present — tenant comes from identity. Reject client-supplied
     // tenant header to prevent tenant injection.
     const raw = headers[TENANT_ID_HEADER] ?? headers[TENANT_ID_HEADER.toLowerCase()]

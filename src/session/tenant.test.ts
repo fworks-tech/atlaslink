@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_TENANT_ID, TENANT_ID_HEADER, isValidTenantId, resolveTenantId, requireValidTenantId } from './tenant'
+import { DEFAULT_TENANT_ID, TENANT_ID_HEADER, isValidTenantId, resolveTenantId, requireValidTenantId, resolveTenantIdFromAuth } from './tenant'
 
 test('isValidTenantId accepts safe ids', () => {
   assert.equal(isValidTenantId('default'), true)
   assert.equal(isValidTenantId('tenant-a'), true)
-  assert.equal(isValidTenantId('Tenant_123'), true)
+  assert.equal(isValidTenantId('Tenant_123'), false)
   assert.equal(isValidTenantId('a'), true)
 })
 
@@ -14,6 +14,18 @@ test('isValidTenantId rejects unsafe ids', () => {
   assert.equal(isValidTenantId('a/b'), false)
   assert.equal(isValidTenantId('a b'), false)
   assert.equal(isValidTenantId('a'.repeat(65)), false)
+})
+
+test('authenticated tenant ids must be canonical lowercase', () => {
+  assert.deepEqual(resolveTenantIdFromAuth('Tenant', {}), { tenantId: 'Tenant', error: 'invalid tenant id' })
+  assert.deepEqual(resolveTenantIdFromAuth('tenant-a', {}), { tenantId: 'tenant-a', error: null })
+})
+
+test('an empty authenticated tenant never falls back to a client header', () => {
+  assert.deepEqual(
+    resolveTenantIdFromAuth('', { [TENANT_ID_HEADER]: 'tenant-b' }),
+    { tenantId: '', error: 'invalid tenant id' },
+  )
 })
 
 test('resolveTenantId returns default when header missing', () => {

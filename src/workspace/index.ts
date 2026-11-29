@@ -4,5 +4,6 @@
  * an export is added or removed. See `README.md` for the layer map.
  */
 export { workspacePathFor, workspaceRootFor } from './domain/path'
-export { ensureWorkspace, commitAll, applySessionWrite, isSafeRepoPath, readAt, listAt, diff, logCommits } from './infrastructure/git'
+export { isReservedRepoPath } from './domain/policy'
+export { ensureWorkspace, commitAll, applySessionWrite, isSafeRepoPath, isSecretShapedPath, resolveAllowedRepoPath, assertNoMetadataLinks, readAt, listAt, diff, logCommits } from './infrastructure/git'
 export { withWorkspaceLock } from './infrastructure/lock'

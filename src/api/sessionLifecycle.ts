@@ -93,6 +93,7 @@ export async function createSessionAction(deps: IngressDeps, args: CreateSession
     prompt,
     ...(provider !== undefined ? { provider } : {}),
     tenantId: args.tenantId,
+    persisted: true,
     id: sessionId,
     correlationId,
   })

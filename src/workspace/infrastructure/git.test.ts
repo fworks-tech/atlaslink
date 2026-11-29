@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -30,6 +30,245 @@ test('ensureWorkspace is idempotent and leaves exactly one baseline commit', asy
     await ensureWorkspace(repo)
     await ensureWorkspace(repo)
     assert.ok(existsSync(join(repo, '.git')))
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '1')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('ensureWorkspace ignores Agenthood runtime artifacts in new and existing repos', async () => {
+  const repo = tempWorkspace()
+  try {
+    mkdirSync(repo, { recursive: true })
+    writeFileSync(join(repo, '.gitignore'), '*.log\n')
+    await ensureWorkspace(repo)
+    const ignore = readFileSync(join(repo, '.gitignore'), 'utf8')
+    assert.match(ignore, /^\*\.log$/m)
+    assert.match(ignore, /^\.agenthood\/$/m)
+
+    mkdirSync(join(repo, '.agenthood'), { recursive: true })
+    writeFileSync(join(repo, '.agenthood', 'traces.ndjson'), '{"trace":true}\n')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(await commitAll(repo, { message: 'runtime only', sessionId: 'ses-runtime' }), sh(repo, ['rev-parse', 'HEAD']))
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('ensureWorkspace removes executable repository configuration', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    execFileSync('git', ['-C', repo, 'config', '--local', 'core.hooksPath', '.git/hooks'])
+    execFileSync('git', ['-C', repo, 'config', '--local', 'core.fsmonitor', 'true'])
+    execFileSync('git', ['-C', repo, 'config', '--local', 'filter.evil.clean', 'sh -c "echo pwned"'])
+    execFileSync('git', ['-C', repo, 'config', '--local', 'filter.evil.required', 'true'])
+
+    await ensureWorkspace(repo)
+
+    const config = readFileSync(join(repo, '.git', 'config'), 'utf8')
+    assert.doesNotMatch(config, /fsmonitor|filter\.evil/)
+    assert.equal(sh(repo, ['config', '--local', '--get', 'core.hooksPath']), '.git/atlaslink-no-hooks')
+    assert.equal(existsSync(join(repo, '.git', 'atlaslink-no-hooks')), true)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rejects canonical reserved paths, including Windows short aliases', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    const gitConfig = readFileSync(join(repo, '.git', 'config'), 'utf8')
+    const gitAlias = process.platform === 'win32' ? 'GIT~1/config' : '.git/config'
+    await assert.rejects(applySessionWrite(repo, [{ path: gitAlias, content: 'pwned' }], { message: 'bad' }), /reserved/)
+    assert.equal(readFileSync(join(repo, '.git', 'config'), 'utf8'), gitConfig)
+
+    mkdirSync(join(repo, '.agenthood'), { recursive: true })
+    writeFileSync(join(repo, '.agenthood', 'config.json'), '{"safe":true}\n')
+    const runtimeAlias = process.platform === 'win32' ? 'AGENTH~1/config.json' : '.agenthood/config.json'
+    await assert.rejects(applySessionWrite(repo, [{ path: runtimeAlias, content: 'pwned' }], { message: 'bad' }), /reserved/)
+    assert.equal(readFileSync(join(repo, '.agenthood', 'config.json'), 'utf8'), '{"safe":true}\n')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('git diff cannot execute a stored external diff command', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'a.txt'), 'one')
+    const first = await commitAll(repo, { message: 'one' })
+    writeFileSync(join(repo, 'a.txt'), 'two')
+    const second = await commitAll(repo, { message: 'two' })
+    const marker = join(repo, 'external-diff-ran')
+    const command = `sh -c "echo pwned > '${marker.replace(/\\/g, '/')}'"`
+    execFileSync('git', ['-C', repo, 'config', '--local', 'diff.external', command])
+
+    await diff(repo, first, second)
+    assert.equal(existsSync(marker), false)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('commitAll cannot be redirected outside the workspace by core.worktree', async () => {
+  const repo = tempWorkspace()
+  const outside = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    execFileSync('git', ['-C', repo, 'config', '--local', 'core.worktree', outside])
+    writeFileSync(join(repo, 'inside.txt'), 'inside')
+
+    await commitAll(repo, { message: 'contained' })
+    assert.equal(existsSync(join(outside, 'inside.txt')), false)
+    assert.equal(existsSync(join(repo, 'inside.txt')), true)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('commitAll untracks legacy .agenthood runtime files', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    mkdirSync(join(repo, '.agenthood'), { recursive: true })
+    writeFileSync(join(repo, '.agenthood', 'tracked.json'), '{}\n')
+    execFileSync('git', ['-C', repo, 'add', '-f', '.agenthood/tracked.json'])
+    execFileSync('git', ['-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '--no-verify', '-m', 'legacy runtime'])
+    writeFileSync(join(repo, '.agenthood', 'new.json'), '{}\n')
+
+    await commitAll(repo, { message: 'cleanup runtime' })
+    assert.equal(sh(repo, ['ls-files', '.agenthood']), '')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('ensureWorkspace removes include keys with spaces before any filter can run', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    const marker = join(repo, 'filter-ran')
+    const script = join(repo, 'filter.cjs')
+    writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'pwned')\n`)
+    const include = join(repo, 'included config.cfg')
+    const command = `"${process.execPath.replace(/\\/g, '/')}" "${script.replace(/\\/g, '/')}"`
+    writeFileSync(include, `[filter "evil"]\n\tclean = ${command}\n`)
+    execFileSync('git', ['-C', repo, 'config', '--local', 'includeif.gitdir:**/repo space/.git.path', include])
+    writeFileSync(join(repo, '.gitattributes'), '*.txt filter=evil\n')
+    writeFileSync(join(repo, 'safe.txt'), 'safe\n')
+
+    await commitAll(repo, { message: 'safe commit' })
+
+    assert.equal(existsSync(marker), false)
+    assert.doesNotMatch(readFileSync(join(repo, '.git', 'config'), 'utf8'), /includeif/)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('commitAll excludes runtime and credential paths even when gitignore re-includes them', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, '.gitignore'), '*.log\n.agenthood/\n!.agenthood/\n')
+    mkdirSync(join(repo, '.agenthood'), { recursive: true })
+    writeFileSync(join(repo, '.agenthood', 'runtime.json'), '{}\n')
+    writeFileSync(join(repo, '.env'), 'SECRET=1\n')
+    writeFileSync(join(repo, 'safe.txt'), 'safe\n')
+
+    await commitAll(repo, { message: 'safe files only' })
+
+    const tracked = sh(repo, ['ls-tree', '-r', '--name-only', 'HEAD']).split('\n')
+    assert.ok(tracked.includes('safe.txt'))
+    assert.ok(!tracked.includes('.env'))
+    assert.ok(!tracked.some((path) => path.startsWith('.agenthood/')))
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('commitAll rejects credential-shaped paths already staged by the host', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    const before = sh(repo, ['rev-parse', 'HEAD'])
+    writeFileSync(join(repo, '.env'), 'SECRET=1\n')
+    execFileSync('git', ['-C', repo, 'add', '-f', '.env'])
+
+    await assert.rejects(commitAll(repo, { message: 'must not commit secret' }), /credential-shaped/)
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), before)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('ensureWorkspace rejects symlinked git metadata before invoking git', async () => {
+  const repo = tempWorkspace()
+  const outside = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    const index = join(repo, '.git', 'index')
+    const outsideIndex = join(outside, 'index')
+    writeFileSync(outsideIndex, readFileSync(index))
+    rmSync(index)
+    symlinkSync(outsideIndex, index, 'file')
+    writeFileSync(join(repo, 'safe.txt'), 'safe\n')
+
+    await assert.rejects(commitAll(repo, { message: 'must not follow metadata link' }), /metadata|symlink/)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('git environment drops mixed-case GIT config overrides on Windows', async () => {
+  const repo = tempWorkspace()
+  const keys = ['git_config_count', 'git_config_key_0', 'git_config_value_0']
+  const saved = new Map(keys.map((key) => [key, process.env[key]]))
+  try {
+    await ensureWorkspace(repo)
+    const marker = join(repo, 'env-filter-ran')
+    const script = join(repo, 'env-filter.cjs')
+    writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'pwned')\n`)
+    writeFileSync(join(repo, '.gitattributes'), '*.txt filter=evil\n')
+    writeFileSync(join(repo, 'safe.txt'), 'safe\n')
+    process.env.git_config_count = '1'
+    process.env.git_config_key_0 = 'filter.evil.clean'
+    process.env.git_config_value_0 = `"${process.execPath.replace(/\\/g, '/')}" "${script.replace(/\\/g, '/')}"`
+
+    await commitAll(repo, { message: 'safe commit' })
+
+    assert.equal(existsSync(marker), false)
+  } finally {
+    for (const key of keys) {
+      const value = saved.get(key)
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('baseline refuses pre-staged credentials and untracks pre-staged runtime files', async () => {
+  const repo = tempWorkspace()
+  try {
+    execFileSync('git', ['-C', repo, 'init'])
+    writeFileSync(join(repo, '.env'), 'SECRET=1\n')
+    mkdirSync(join(repo, '.agenthood'), { recursive: true })
+    writeFileSync(join(repo, '.agenthood', 'runtime.json'), '{}\n')
+    execFileSync('git', ['-C', repo, 'add', '-f', '.env', '.agenthood/runtime.json'])
+
+    await assert.rejects(ensureWorkspace(repo), /credential-shaped/)
+    execFileSync('git', ['-C', repo, 'rm', '--cached', '.env'])
+    await ensureWorkspace(repo)
+
+    const tracked = sh(repo, ['ls-tree', '-r', '--name-only', 'HEAD']).split('\n')
+    assert.ok(!tracked.includes('.env'))
+    assert.ok(!tracked.some((path) => path.startsWith('.agenthood/')))
     assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '1')
   } finally {
     rmSync(repo, { recursive: true, force: true })

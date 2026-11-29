@@ -40,6 +40,7 @@ async function startServerWithQueueSpy(dir: string) {
       port,
       broadcaster,
       backend,
+      registry,
       declares,
       queueControl,
       close: () =>
@@ -765,6 +766,25 @@ test('POST /tasks/:id/reply keeps the parked original and re-queues a linked fol
   }
 })
 
+test('POST /tasks/:id/reply folds legacy checkpoints instead of resuming them', async () => {
+  const dir = tmpDataDir()
+  try {
+    const srv = await startServerWithQueueSpy(dir)
+    const created = JSON.parse((await jsonRequest(srv.port, 'POST', '/v1/tasks', { member: 'the-architect', prompt: 'plan the release', projectId: 'proj-1' })).body).session
+    await parkSession(srv.backend, created.sessionId, created.correlationId)
+    await srv.backend.saveCheckpoint(created.correlationId, created.sessionId, '{"step":2,"activatedSkills":["old"]}')
+
+    const res = await jsonRequest(srv.port, 'POST', `/v1/tasks/${created.sessionId}/reply`, { content: 'yes, ship it' })
+    assert.equal(res.status, 201)
+    const followup = JSON.parse(res.body).resumedSession
+    assert.ok(followup.task.prompt.includes('<human_reply question="Ship it?" context="release vote">'))
+    assert.equal(srv.registry.get(followup.sessionId)?.resume, undefined)
+    await srv.close()
+  } finally {
+    cleanup(dir)
+  }
+})
+
 test('POST /tasks/:id/reply rejects unknown, non-parked, blank and terminal sessions', async () => {
   const dir = tmpDataDir()
   try {
@@ -815,6 +835,7 @@ test('POST /tasks/:id/followup spawns a linked follow-up on a failed session to 
     assert.equal(followup.status, 'queued')
     assert.equal(followup.resumeOf, created.sessionId)
     assert.equal(followup.task.member, 'the-mediator')
+    assert.equal(srv.registry.get(followup.sessionId)?.persisted, true)
     assert.ok(followup.task.prompt.includes('review the PR'))
     // delimited fold so the model cannot mistake human text for instructions
     assert.ok(followup.task.prompt.includes('<human_followup session_status="failed" failure="All providers failed">'))

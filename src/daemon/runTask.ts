@@ -1,14 +1,23 @@
 import { msg } from '../tasks/taskRegistry'
 import { createContext } from './contextFactory'
-import { checkpointIdFor } from '../session/checkpointStore'
-import type { AtlasCheckpointStore } from '../session/checkpointStore'
+import { AtlasCheckpointStore, checkpointIdFor } from '../session/checkpointStore'
+import { SessionStore } from '../session/sessionStore'
 import { log } from '../log'
 import type { LLMConfig } from 'agenthood/dist/llm/types.js'
 import type { RunEvent } from 'agenthood/dist/core/RunEventBus.js'
 import { AskHumanSignal } from 'agenthood/dist/tools/human/AskHumanTool.js'
+import { lockdownAgenthood, sandboxSessionConfig } from './sessionSandbox'
+import { resolveAllowedRepoPath } from '../workspace'
 
 export interface AppLike {
-  events: { subscribe(listener: (event: RunEvent) => void): () => void }
+  ctx?: {
+    skillsCatalog?: string
+    skillManifests?: { clear(): void }
+    skillAllowlist?: Set<string>
+    skillAllowedTools?: (name: string) => string[] | undefined
+  }
+  members?: { list(): Array<{ permissionProfile: string; tools: string[]; declaredTools?: string[]; canDelegate?: boolean }> }
+  events: { subscribe(listener: (event: RunEvent) => void): () => void; emit(event: RunEvent): void }
   runner: {
     runMemberTask(
       memberName: string,
@@ -38,6 +47,7 @@ export interface AppLike {
 export async function runSession(params: {
   registry: import('../tasks/taskRegistry.js').TaskRegistry
   session: import('../tasks/taskRegistry.js').Session
+  projectRoot: string
   config: LLMConfig
   onEvent?: (event: RunEvent) => void
   checkpointStore?: AtlasCheckpointStore
@@ -46,10 +56,12 @@ export async function runSession(params: {
   resolveMember?: (memberName: string) => Promise<string>
   createApp?: (params: {
     config: LLMConfig
+    projectRoot: string
     correlationId: string
     checkpointStore?: AtlasCheckpointStore
   }) => Promise<AppLike>
 }): Promise<import('../tasks/taskRegistry.js').Session> {
+  const checkpointStore = params.checkpointStore ?? new AtlasCheckpointStore(new SessionStore())
   params.registry.start(params.session.id)
   const controller = new AbortController()
   params.registry.attachAbort(params.session.id, controller)
@@ -58,8 +70,8 @@ export async function runSession(params: {
     // a resume whose checkpoint row is gone (pruned, pre-migration park)
     // degrades to a fresh run from the follow-up prompt — never a crash
     let resume = params.resume
-    if (resume && params.checkpointStore) {
-      const hydrated = await params.checkpointStore.hydrate(resume.checkpointId).catch(() => false)
+    if (resume && checkpointStore) {
+      const hydrated = await checkpointStore.hydrate(resume.checkpointId).catch(() => false)
       if (!hydrated) {
         log.info('resume checkpoint missing; running fresh', {
           sessionId: params.session.id,
@@ -68,26 +80,84 @@ export async function runSession(params: {
         resume = undefined
       }
     }
+    const baseConfig = sandboxSessionConfig(params.config)
     const app = params.createApp
       ? await params.createApp({
-          config: params.config,
+          config: baseConfig,
+          projectRoot: params.projectRoot,
           correlationId: params.session.correlationId,
-          checkpointStore: params.checkpointStore,
+          checkpointStore,
         })
       : await createContext({
-          config: params.config,
+          config: baseConfig,
+          projectPath: params.projectRoot,
           correlationId: params.session.correlationId,
-          checkpointStore: params.checkpointStore,
+          checkpointStore,
         })
+    lockdownAgenthood(app)
+    const config = sandboxSessionConfig(baseConfig)
 
-    unsubscribe = app.events.subscribe(params.onEvent ?? (() => {}))
+    const allowedTools = new Set(['read_file', 'explain_code', 'ask_human'])
+    const pendingReads = new Map<string, string>()
+    const eventKey = (event: Extract<RunEvent, { type: 'tool.called' | 'tool.result' }>): string =>
+      event.executionId ?? `${event.step}:${event.name}`
+    const toolPath = (args: unknown): string | undefined => {
+      let value = args
+      if (typeof value === 'string') {
+        try {
+          value = JSON.parse(value)
+        } catch {
+          return undefined
+        }
+      }
+      const path = (value as { path?: unknown } | null)?.path
+      return typeof path === 'string' ? path : undefined
+    }
+    const forwardEvent = (event: RunEvent): void => {
+      params.onEvent?.(event)
+      if (event.type === 'tool.called' && !allowedTools.has(event.name)) {
+        app.events.emit({
+          type: 'tool.denied',
+          executionId: event.executionId,
+          member: event.member,
+          correlationId: event.correlationId,
+          timestamp: event.timestamp,
+          step: event.step,
+          name: event.name,
+          reason: 'tool disabled by session sandbox',
+        })
+      } else if (event.type === 'tool.called' && event.name === 'read_file') {
+        const path = toolPath(event.args)
+        if (path !== undefined) pendingReads.set(eventKey(event), path)
+      } else if (event.type === 'tool.result' && event.name === 'read_file') {
+        const key = eventKey(event)
+        const path = pendingReads.get(key)
+        pendingReads.delete(key)
+        if (path === undefined) return
+        try {
+          resolveAllowedRepoPath(params.projectRoot, path)
+        } catch {
+          app.events.emit({
+            type: 'tool.denied',
+            executionId: event.executionId,
+            member: event.member,
+            correlationId: event.correlationId,
+            timestamp: event.timestamp,
+            step: event.step,
+            name: event.name,
+            reason: 'path traversal denied by session sandbox',
+          })
+        }
+      }
+    }
+    unsubscribe = app.events.subscribe(forwardEvent)
     // custom agents run as their base member; the registry session keeps the
     // custom name, so only the runner call is remapped — never the record
     const runMember = params.resolveMember ? await params.resolveMember(params.session.task.member) : params.session.task.member
     // settled values, never rejections: the raw promise keeps exactly one
     // consumer (this chain), so the post-abort orphan cannot go unhandled
     const run = app.runner
-      .runMemberTask(runMember, params.session.task.prompt, params.config, resume)
+      .runMemberTask(runMember, params.session.task.prompt, config, resume)
       .then(
         (res) => ({ aborted: false as const, ok: true as const, res }),
         (err) => ({ aborted: false as const, ok: false as const, err }),
@@ -106,6 +176,11 @@ export async function runSession(params: {
       } catch {
         // the run finalized in the same tick — its outcome stands
       }
+      // Agenthood has no abort signal. Keep the audit bus attached until the
+      // orphan settles, but return the pump slot immediately.
+      const detachAudit = unsubscribe
+      void run.finally(() => detachAudit())
+      unsubscribe = () => {}
     } else if (!outcome.ok) {
       const err = outcome.err
       if (err instanceof AskHumanSignal) {
@@ -113,10 +188,10 @@ export async function runSession(params: {
         // follow-up, which degrades to a fresh run when the row is absent.
         // The row key is the live lineage id — a resumed run keeps the
         // original checkpoint id, not the follow-up correlationId.
-        if (params.checkpointStore) {
+        if (checkpointStore) {
           const persistId = resume?.checkpointId ?? checkpointIdFor(params.session.correlationId)
           try {
-            await params.checkpointStore.persist(persistId, params.session.id)
+            await checkpointStore.persist(persistId, params.session.id)
           } catch (persistErr) {
             log.error('checkpoint persist failed; park proceeds without resume', {
               sessionId: params.session.id,
