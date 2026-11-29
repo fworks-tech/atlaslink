@@ -226,19 +226,18 @@ Done on 2026-11-13:
 
 1. `api.atlas` A record points at the Elastic IP.
 2. The Caddyfile serves both hostnames and Let's Encrypt issued the certificate.
-3. Vercel's `ATLASLINK_API_URL` is `https://api.atlas.flabs.tech` and
-   `ATLASLINK_API_TOKEN` is the value of `/atlaslink/ATLASLINK_API_TOKEN`.
+3. Vercel's `ATLASLINK_API_URL` is `https://api.atlas.flabs.tech`. The dashboard
+   authenticates users directly; `ATLASLINK_JWT_SECRET` stays on the daemon in SSM.
 4. The swap did not migrate accounts or API keys from the retired Render store,
    and the JWT secret changed — old logins get `401` and were recreated.
 
 Render is decommissioned: `render.yaml`, `deploy-render.yml`, and the service
 itself are gone. `docs/runbooks/disaster-recovery.md` is the recovery path.
 
-Rollback after the cutover is a Vercel redeploy, not an env swap: both env
-values are Sensitive (write-only), so Hobby can only roll back to deployments
-that already carry the current values. To revert bad code, `git revert` on
-`main` and let `Deploy AWS` run; to revert a bad env value, re-set it and
-redeploy.
+Rollback after the cutover is a Vercel redeploy, not an env swap: the dashboard
+only needs `ATLASLINK_API_URL`, so Hobby can roll back to deployments that already
+carry the current URL. To revert bad code, `git revert` on `main` and let
+`Deploy AWS` run; to revert a bad env value, re-set it and redeploy.
 
 ## Troubleshooting
 

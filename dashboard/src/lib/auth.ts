@@ -2,9 +2,7 @@
 
 // Browser-side JWT session for the dashboard (spec: docs/spec/auth-app-flow.md).
 // The token is stored unverified client-side — the daemon is the verifier; the
-// BFF forwards whatever bearer the browser sends, so a stored JWT upgrades the
-// visitor from the shared legacy token into their own tenant with zero daemon
-// changes.
+// BFF requires and forwards the browser bearer on protected routes.
 
 export interface AuthSession {
   jwt: string;
