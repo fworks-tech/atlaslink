@@ -212,8 +212,11 @@ in one database transaction, then renames `workspaces/<tenant>` and
 The database commit happens before directory renames. If the command reports
 that directory migration is incomplete, keep the backend stopped and rerun the
 same `--apply` command; completed renames are skipped and the remaining ones are
-retried. Existing JWTs that still carry a mixed-case tenant claim must be
-refreshed by signing in again after the migration.
+retried using the migration journal at the data-directory root. Do not delete or
+edit `.tenant-migration-journal.json` while a migration is incomplete; it records
+which original directories may safely be resumed. The command removes it after
+final verification. Existing JWTs that still carry a mixed-case tenant claim
+must be refreshed by signing in again after the migration.
 
 Verify lowercase `users.tenant_id`, the expected session/project rows, and the
 presence of `data/workspaces/<lowercase-tenant>/<project>`. Start only the

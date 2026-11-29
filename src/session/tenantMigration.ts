@@ -1,4 +1,15 @@
-import { existsSync, lstatSync, readdirSync, renameSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Db } from './db'
 import { isValidTenantId } from './tenant'
@@ -50,6 +61,90 @@ export interface TenantMigrationPlan {
   directoryMoves: Array<{ from: string; to: string }>
 }
 
+type DirectoryRoot = 'workspaces' | 'agent-sessions'
+
+interface DirectoryIdentity {
+  root: DirectoryRoot
+  name: string
+  from: string
+  to: string
+  dev: number
+  ino: number
+}
+
+interface JournalDirectory {
+  root: DirectoryRoot
+  name: string
+  to: string
+  dev: number
+  ino: number
+}
+
+interface MigrationJournal {
+  version: 1
+  mappings: TenantMapping[]
+  directories: JournalDirectory[]
+}
+
+interface DirectoryInspection extends Pick<TenantMigrationPlan, 'collisions' | 'directoryMoves'> {
+  identities: DirectoryIdentity[]
+}
+
+function journalPath(dataDir: string): string {
+  return resolve(dataDir, '.tenant-migration-journal.json')
+}
+
+function readJournal(dataDir: string): MigrationJournal | null {
+  const path = journalPath(dataDir)
+  let stat
+  try {
+    stat = lstatSync(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('invalid tenant migration journal')
+
+  const journal = JSON.parse(readFileSync(path, 'utf8')) as MigrationJournal
+  if (
+    journal.version !== 1 ||
+    !Array.isArray(journal.mappings) ||
+    !Array.isArray(journal.directories) ||
+    journal.mappings.some(({ from, to }) =>
+      typeof from !== 'string' || typeof to !== 'string' || from.toLowerCase() !== to || !isValidTenantId(to)
+    ) ||
+    journal.directories.some(({ root, name, to, dev, ino }) =>
+      (root !== 'workspaces' && root !== 'agent-sessions') ||
+      typeof name !== 'string' ||
+      typeof to !== 'string' ||
+      name.toLowerCase() !== to ||
+      !isValidTenantId(to) ||
+      typeof dev !== 'number' ||
+      typeof ino !== 'number'
+    )
+  ) {
+    throw new Error('invalid tenant migration journal')
+  }
+  return journal
+}
+
+function isJournalResume(
+  journal: MigrationJournal | null,
+  identity: DirectoryIdentity,
+  tenants: Map<string, Set<string>>
+): boolean {
+  const canonical = identity.name.toLowerCase()
+  if (!journal || !tenants.has(canonical) || tenants.has(identity.name)) return false
+  if (!journal.mappings.some(({ from, to }) => from === identity.name && to === canonical)) return false
+  return journal.directories.some((move) =>
+    move.root === identity.root &&
+    move.name === identity.name &&
+    move.to === canonical &&
+    move.dev === identity.dev &&
+    move.ino === identity.ino
+  )
+}
+
 async function listTenantIds(db: Db): Promise<Map<string, Set<string>>> {
   const tenants = new Map<string, Set<string>>()
   for (const table of TENANT_TABLES) {
@@ -63,29 +158,57 @@ async function listTenantIds(db: Db): Promise<Map<string, Set<string>>> {
   return tenants
 }
 
-function inspectDirectories(dataDir: string): Pick<TenantMigrationPlan, 'collisions' | 'directoryMoves'> {
+function inspectDirectories(dataDir: string): DirectoryInspection {
   const collisions: TenantMigrationCollision[] = []
   const directoryMoves: Array<{ from: string; to: string }> = []
-  for (const base of [resolve(dataDir, 'workspaces'), resolve(dataDir, 'agent-sessions')]) {
+  const identities: DirectoryIdentity[] = []
+  for (const root of ['workspaces', 'agent-sessions'] as const) {
+    const base = resolve(dataDir, root)
     if (!existsSync(base)) continue
     const entries = readdirSync(base)
     const names = new Set(entries)
+    const grouped = new Map<string, DirectoryIdentity[]>()
     for (const name of entries) {
       const canonical = name.toLowerCase()
-      if (name === canonical) continue
       const from = join(base, name)
-      const to = join(base, canonical)
       const stat = lstatSync(from)
       if (!stat.isDirectory() || stat.isSymbolicLink() || !isValidTenantId(canonical)) {
         collisions.push({ kind: 'directory', canonical, path: from })
-      } else if (names.has(canonical)) {
-        collisions.push({ kind: 'directory', canonical, path: from })
+        continue
+      }
+      const identity = {
+        root,
+        name,
+        from,
+        to: join(base, canonical),
+        dev: stat.dev,
+        ino: stat.ino,
+      }
+      identities.push(identity)
+      const group = grouped.get(canonical) ?? []
+      group.push(identity)
+      grouped.set(canonical, group)
+    }
+    for (const [canonical, group] of grouped) {
+      const mixed = group.filter((identity) => identity.name !== canonical)
+      if (mixed.length === 0) continue
+      if (group.length > 1 || names.has(canonical)) {
+        collisions.push({
+          kind: 'directory',
+          canonical,
+          path: mixed[0].from,
+          sources: group.map((identity) => identity.name).sort(),
+        })
       } else {
-        directoryMoves.push({ from, to })
+        directoryMoves.push({ from: mixed[0].from, to: mixed[0].to })
       }
     }
   }
-  return { collisions, directoryMoves: directoryMoves.sort((a, b) => a.from.localeCompare(b.from)) }
+  return {
+    collisions,
+    directoryMoves: directoryMoves.sort((a, b) => a.from.localeCompare(b.from)),
+    identities,
+  }
 }
 
 async function inspectRowCollisions(db: Db, tenants: Map<string, Set<string>>): Promise<TenantMigrationCollision[]> {
@@ -118,45 +241,71 @@ async function inspectRowCollisions(db: Db, tenants: Map<string, Set<string>>): 
 
 export async function inspectTenantMigration(db: Db, dataDir: string): Promise<TenantMigrationPlan> {
   const tenants = await listTenantIds(db)
+  const journal = readJournal(dataDir)
   const directories = inspectDirectories(dataDir)
 
-  const byCanonical = new Map<string, string[]>()
+  const byCanonical = new Map<string, Set<string>>()
   for (const tenant of tenants.keys()) {
     const canonical = tenant.toLowerCase()
-    const group = byCanonical.get(canonical) ?? []
-    group.push(tenant)
+    const group = byCanonical.get(canonical) ?? new Set<string>()
+    group.add(tenant)
+    byCanonical.set(canonical, group)
+  }
+  const authorizedMoves = new Set<string>()
+  for (const identity of directories.identities) {
+    const canonical = identity.name.toLowerCase()
+    const group = byCanonical.get(canonical) ?? new Set<string>()
+    const resumed = isJournalResume(journal, identity, tenants)
+    if (resumed) {
+      group.add(canonical)
+      authorizedMoves.add(identity.from)
+    } else {
+      group.add(identity.name)
+    }
     byCanonical.set(canonical, group)
   }
 
   const mappings: TenantMapping[] = []
   const collisions: TenantMigrationCollision[] = [...directories.collisions]
-  for (const [canonical, variants] of byCanonical) {
-    const unique = [...new Set(variants)].sort()
-    if (!isValidTenantId(canonical) || unique.some((tenant) => !isValidTenantId(tenant.toLowerCase()))) {
+  for (const [canonical, identitySet] of byCanonical) {
+    const unique = [...identitySet].sort()
+    const directoryVariants = directories.identities
+      .filter((identity) => identity.name.toLowerCase() === canonical)
+    const unownedDirectories = directoryVariants.filter((identity) =>
+      identity.name !== canonical &&
+      !tenants.has(identity.name) &&
+      !authorizedMoves.has(identity.from)
+    )
+    if (
+      !isValidTenantId(canonical) ||
+      unique.some((tenant) => !isValidTenantId(tenant.toLowerCase())) ||
+      unique.length > 1 ||
+      unownedDirectories.length > 0
+    ) {
       collisions.push({
         kind: 'identity',
         canonical,
         variants: unique,
-        sources: [...new Set(unique.flatMap((tenant) => [...(tenants.get(tenant) ?? [])]))].sort(),
-      })
-    } else if (unique.length > 1) {
-      collisions.push({
-        kind: 'identity',
-        canonical,
-        variants: unique,
-        sources: [...new Set(unique.flatMap((tenant) => [...(tenants.get(tenant) ?? [])]))].sort(),
+        sources: [
+          ...new Set(unique.flatMap((tenant) => [...(tenants.get(tenant) ?? [])])),
+          ...directoryVariants.map(({ root, name }) => `${root}:${name}`),
+        ].sort(),
       })
     } else if (unique[0] !== canonical) {
       mappings.push({ from: unique[0], to: canonical })
     }
   }
 
+  const directoryMoves = directories.directoryMoves.filter((move) => {
+    const identity = directories.identities.find((entry) => entry.from === move.from)
+    return identity && (tenants.has(identity.name) || authorizedMoves.has(identity.from))
+  })
   collisions.push(...await inspectRowCollisions(db, tenants))
   mappings.sort((a, b) => a.from.localeCompare(b.from))
   collisions.sort((a, b) => `${a.kind}:${a.canonical}:${a.table ?? ''}:${a.path ?? ''}`.localeCompare(
     `${b.kind}:${b.canonical}:${b.table ?? ''}:${b.path ?? ''}`
   ))
-  return { mappings, collisions, directoryMoves: directories.directoryMoves }
+  return { mappings, collisions, directoryMoves }
 }
 
 function hasExactEntry(path: string): boolean {
@@ -190,6 +339,72 @@ function assertNoCollisions(plan: TenantMigrationPlan): void {
   throw new Error(`tenant migration collision: ${details}`)
 }
 
+function persistJournal(dataDir: string, plan: TenantMigrationPlan): void {
+  if (plan.directoryMoves.length === 0) return
+  const existing = readJournal(dataDir)
+  if (existing) {
+    const mappings = new Set(existing.mappings.map(({ from, to }) => `${from}->${to}`))
+    const directories = new Map(existing.directories.map((identity) => [
+      `${identity.root}:${identity.name}->${identity.to}`,
+      identity,
+    ]))
+    if (
+      plan.mappings.some(({ from, to }) => !mappings.has(`${from}->${to}`)) ||
+      plan.directoryMoves.some(({ from, to }) => {
+        const root = basename(dirname(from))
+        const identity = directories.get(`${root}:${basename(from)}->${basename(to)}`)
+        if (!identity) return true
+        const stat = lstatSync(from)
+        return identity.dev !== stat.dev || identity.ino !== stat.ino
+      })
+    ) {
+      throw new Error('tenant migration journal does not match the current plan')
+    }
+    return
+  }
+
+  const directories: JournalDirectory[] = plan.directoryMoves.map(({ from, to }) => {
+    const root = basename(dirname(from))
+    if (root !== 'workspaces' && root !== 'agent-sessions') {
+      throw new Error('invalid tenant directory migration path')
+    }
+    const name = basename(from)
+    const canonical = basename(to)
+    if (!plan.mappings.some((mapping) => mapping.from === name && mapping.to === canonical)) {
+      throw new Error('tenant directory has no matching database identity')
+    }
+    const stat = lstatSync(from)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`invalid tenant directory: ${from}`)
+    return { root, name, to: canonical, dev: stat.dev, ino: stat.ino }
+  })
+  const journal: MigrationJournal = { version: 1, mappings: plan.mappings, directories }
+  const path = journalPath(dataDir)
+  const fd = openSync(path, 'wx', 0o600)
+  try {
+    writeFileSync(fd, JSON.stringify(journal))
+    fsyncSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  if (process.platform !== 'win32') {
+    const directoryFd = openSync(dirname(path), 'r')
+    try {
+      fsyncSync(directoryFd)
+    } finally {
+      closeSync(directoryFd)
+    }
+  }
+}
+
+function removeJournal(dataDir: string): void {
+  try {
+    lstatSync(journalPath(dataDir))
+    unlinkSync(journalPath(dataDir))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  }
+}
+
 async function updateTenantRows(db: Db, mapping: TenantMapping): Promise<void> {
   for (const table of TENANT_TABLES) {
     if (table !== 'session_events') {
@@ -216,6 +431,7 @@ export async function applyTenantMigration(
   assertNoCollisions(current)
   assertMappingsMatch(expected.mappings, current.mappings)
   assertDirectoryMovesMatch(expected.directoryMoves, current.directoryMoves)
+  persistJournal(dataDir, current)
 
   await db.transaction(async (tx) => {
     const plan = await inspectTenantMigration(tx, dataDir)
@@ -244,6 +460,7 @@ export async function applyTenantMigration(
     if (final.mappings.length > 0 || final.directoryMoves.length > 0) {
       throw new Error('tenant state is incomplete')
     }
+    removeJournal(dataDir)
     return final
   } catch (err) {
     throw new Error(

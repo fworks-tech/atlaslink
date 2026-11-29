@@ -216,6 +216,74 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
     })
   })
 
+  test(`${dialect}: tenant migration refuses duplicate directory destinations before updating rows`, async (t) => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        mkdirSync(join(dataDir, 'workspaces', 'Tenant'), { recursive: true })
+        mkdirSync(join(dataDir, 'workspaces', 'TENANT'), { recursive: true })
+        const entries = readdirSync(join(dataDir, 'workspaces'))
+        if (!entries.includes('Tenant') || !entries.includes('TENANT')) {
+          t.skip('requires a case-sensitive filesystem')
+          return
+        }
+
+        const plan = await inspectTenantMigration(db, dataDir)
+        assert.ok(plan.collisions.some((collision) => collision.kind === 'directory' && collision.canonical === 'tenant'))
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /collision/)
+
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'Tenant')
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration refuses a directory identity that differs from its database identity`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        mkdirSync(join(dataDir, 'workspaces', 'TENANT'), { recursive: true })
+
+        const plan = await inspectTenantMigration(db, dataDir)
+        assert.ok(plan.collisions.some((collision =>
+          collision.kind === 'identity' &&
+          collision.canonical === 'tenant' &&
+          collision.variants?.includes('Tenant') &&
+          collision.variants?.includes('TENANT')
+        )))
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /collision/)
+
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'Tenant')
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration refuses an unowned mixed-case directory`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        mkdirSync(join(dataDir, 'workspaces', 'Tenant'), { recursive: true })
+
+        const plan = await inspectTenantMigration(db, dataDir)
+        assert.ok(plan.collisions.some((collision =>
+          collision.kind === 'identity' &&
+          collision.canonical === 'tenant' &&
+          collision.variants?.includes('Tenant')
+        )))
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /collision/)
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
   test(`${dialect}: tenant migration updates all state and directories idempotently`, async () => {
     await withDb(dialect, async (db) => {
       const dataDir = makeDataDir()
@@ -273,6 +341,7 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
           }),
           /directory migration incomplete/
         )
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
 
         const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
         assert.equal(rows[0]?.tenant_id, 'tenant')
@@ -282,10 +351,72 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
         assert.equal(retry.directoryMoves.length, 1)
 
         await applyTenantMigration(db, dataDir, retry)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), false)
         const final = await inspectTenantMigration(db, dataDir)
         assert.deepEqual(final.mappings, [])
         assert.deepEqual(final.collisions, [])
         assert.deepEqual(final.directoryMoves, [])
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration refuses a replacement directory during recovery`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        const workspace = join(dataDir, 'workspaces', 'Tenant')
+
+        await assert.rejects(
+          applyTenantMigration(db, dataDir, plan, (from, to) => {
+            if (from === workspace) {
+              renameSync(from, join(dataDir, 'parked-workspace'))
+              mkdirSync(from, { recursive: true })
+              throw new Error('injected replacement')
+            }
+            renameSync(from, to)
+          }),
+          /directory migration incomplete/
+        )
+
+        const retry = await inspectTenantMigration(db, dataDir)
+        assert.ok(retry.collisions.some((collision =>
+          collision.kind === 'identity' && collision.canonical === 'tenant'
+        )))
+        assert.deepEqual(retry.directoryMoves, [])
+        await assert.rejects(applyTenantMigration(db, dataDir, retry), /collision/)
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration refuses a directory replaced before database commit`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+
+        await assert.rejects(
+          applyTenantMigration(failOnUpdate(db, 'UPDATE agents'), dataDir, plan),
+          /injected update failure/
+        )
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
+
+        const workspace = join(dataDir, 'workspaces', 'Tenant')
+        renameSync(workspace, join(dataDir, 'parked-workspace'))
+        mkdirSync(workspace, { recursive: true })
+        const retry = await inspectTenantMigration(db, dataDir)
+        await assert.rejects(applyTenantMigration(db, dataDir, retry), /journal does not match/)
+
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'Tenant')
       } finally {
         rmSync(dataDir, { recursive: true, force: true })
       }
