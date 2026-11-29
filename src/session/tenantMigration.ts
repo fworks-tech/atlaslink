@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, renameSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Db } from './db'
 import { isValidTenantId } from './tenant'
@@ -48,7 +48,7 @@ export interface TenantMapping {
 }
 
 export interface TenantMigrationCollision {
-  kind: 'identity' | 'row' | 'directory'
+  kind: 'identity' | 'row' | 'directory' | 'bridge'
   canonical: string
   table?: string
   key?: Record<string, unknown>
@@ -157,6 +157,45 @@ async function inspectRowCollisions(db: Db, tenants: Map<string, Set<string>>): 
   return collisions
 }
 
+const BRIDGE_LOG_FILES = ['events.ndjson', 'events.ndjson.1', 'events.ndjson.2'] as const
+
+function inspectBridgeCollisions(dataDir: string, wanted: Set<string>): TenantMigrationCollision[] {
+  if (wanted.size === 0) return []
+  const found = new Map<string, Set<string>>()
+  for (const file of BRIDGE_LOG_FILES) {
+    const path = join(dataDir, file)
+    if (!existsSync(path)) continue
+    let content: string
+    try {
+      content = readFileSync(path, 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of content.split(/\r?\n/)) {
+      if (!line) continue
+      let tenantId: unknown
+      try {
+        const parsed = JSON.parse(line) as { tenantId?: unknown }
+        tenantId = typeof parsed === 'object' && parsed !== null ? parsed.tenantId : undefined
+      } catch {
+        continue
+      }
+      if (typeof tenantId === 'string' && wanted.has(tenantId)) {
+        const files = found.get(tenantId) ?? new Set<string>()
+        files.add(`bridge:${file}`)
+        found.set(tenantId, files)
+      }
+    }
+  }
+  return [...found.entries()].map(([canonical, files]) => ({
+    kind: 'bridge' as const,
+    canonical,
+    path: join(dataDir, 'events.ndjson'),
+    variants: [canonical],
+    sources: [...files].sort(),
+  }))
+}
+
 export async function inspectTenantMigration(db: Db, dataDir: string): Promise<TenantMigrationPlan> {
   const tenants = await listTenantIds(db)
   const journal = readJournal(dataDir)
@@ -183,7 +222,7 @@ export async function inspectTenantMigration(db: Db, dataDir: string): Promise<T
     byCanonical.set(canonical, group)
   }
 
-  const mappings: TenantMapping[] = []
+  let mappings: TenantMapping[] = []
   const collisions: TenantMigrationCollision[] = [...directories.collisions]
   for (const [canonical, identitySet] of byCanonical) {
     const unique = [...identitySet].sort()
@@ -219,6 +258,17 @@ export async function inspectTenantMigration(db: Db, dataDir: string): Promise<T
     return identity && (tenants.has(identity.name) || authorizedMoves.has(identity.from))
   })
   collisions.push(...await inspectRowCollisions(db, tenants))
+  const bridgeCollisions = inspectBridgeCollisions(dataDir, new Set(mappings.map((mapping) => mapping.to)))
+  if (bridgeCollisions.length > 0) {
+    const fromByCanonical = new Map(mappings.map((mapping) => [mapping.to, mapping.from]))
+    const blocked = new Set(bridgeCollisions.map((collision) => collision.canonical))
+    mappings = mappings.filter((mapping) => !blocked.has(mapping.to))
+    for (const collision of bridgeCollisions) {
+      const from = fromByCanonical.get(collision.canonical)
+      if (from) collision.variants = [from, collision.canonical].sort()
+      collisions.push(collision)
+    }
+  }
   mappings.sort((a, b) => a.from.localeCompare(b.from))
   collisions.sort((a, b) => `${a.kind}:${a.canonical}:${a.table ?? ''}:${a.path ?? ''}`.localeCompare(
     `${b.kind}:${b.canonical}:${b.table ?? ''}:${b.path ?? ''}`

@@ -200,8 +200,10 @@ in one database transaction, then renames `workspaces/<tenant>` and
      npm --silent run tenant:migrate -- --json
    ```
 
-4. Resolve every reported identity, row-key, or directory collision. The command
-   exits non-zero and changes nothing when a collision exists.
+4. Resolve every reported identity, row-key, directory, or bridge collision. The command
+   exits non-zero and changes nothing when a collision exists. A bridge collision means
+   retained `events.ndjson*` entries already claim the destination tenant: confirm whether
+   they belong to a different previous owner before proceeding.
 5. Apply only after reviewing the plan:
 
    ```bash

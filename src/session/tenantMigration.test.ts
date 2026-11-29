@@ -583,4 +583,36 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
       }
     })
   })
+
+  test(`${dialect}: tenant migration blocks when retained bridge events claim the destination identity`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        writeFileSync(
+          join(dataDir, 'events.ndjson'),
+          [
+            'not json',
+            JSON.stringify({ eventId: 1, type: 'session.created', tenantId: 'Tenant', sessionId: 'ses-a' }),
+            JSON.stringify({ eventId: 2, type: 'session.created', tenantId: 'tenant', sessionId: 'ses-other' }),
+            JSON.stringify({ eventId: 3, type: 'session.created', tenantId: 'other', sessionId: 'ses-other' }),
+            '',
+          ].join('\n')
+        )
+
+        const plan = await inspectTenantMigration(db, dataDir)
+        assert.deepEqual(plan.mappings, [])
+        const bridge = plan.collisions.find((collision) => collision.kind === 'bridge' && collision.canonical === 'tenant')
+        assert.ok(bridge)
+        assert.ok(bridge.sources?.some((source) => source === 'bridge:events.ndjson'))
+        await assert.rejects(applyTenantMigration(db, dataDir, plan), /collision/)
+
+        const { rows } = await db.query<{ tenant_id: string }>(`SELECT tenant_id FROM users`)
+        assert.equal(rows[0]?.tenant_id, 'Tenant')
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
 }
