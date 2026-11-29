@@ -16,6 +16,7 @@ import type { SessionQueue } from '../../bridge/SessionQueue'
 import type { SseHandler } from '../../bridge/sseEndpoint'
 import { tenantBackendForRequest } from '../../api/tenant'
 import { createSessionAction, validateCreateEdge } from '../../api/sessionLifecycle'
+import { listReadableSessions, readableSession, requireReadableSession, requireWritableProject } from '../projectAcl'
 import { registerSubgraph } from '../executor'
 import type { Resolvers, Task as GraphTask } from './graphql'
 
@@ -34,6 +35,7 @@ export interface TaskSubgraphDeps {
 export interface TaskContext {
   tenantId: string
   backend: SessionBackend
+  userId?: string
   tenantError: string | null
   deps: TaskSubgraphDeps
 }
@@ -51,6 +53,7 @@ function makeContext(request: FastifyRequest, deps: TaskSubgraphDeps): TaskConte
   return {
     tenantId: tenantCtx.tenantId ?? '',
     backend: tenantCtx.backend,
+    userId: request.auth?.userId,
     tenantError: tenantCtx.error,
     deps,
   }
@@ -134,7 +137,7 @@ const resolvers: Resolvers = {
   Query: {
     task: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const aggregate = await c.backend.get(args.id)
+      const aggregate = await readableSession(c, args.id)
       return aggregate ? taskFromAggregate(aggregate) : null
     },
     tasks: async (_parent, args, ctx) => {
@@ -156,7 +159,7 @@ const resolvers: Resolvers = {
         limit: args.limit,
         offset: args.offset,
       }
-      const { sessions, total } = await c.backend.list(filter)
+      const { sessions, total } = await listReadableSessions(c, filter)
       return { tasks: sessions.map(taskFromAggregate), total, limit: filter.limit, offset: filter.offset }
     },
   },
@@ -175,6 +178,7 @@ const resolvers: Resolvers = {
         : undefined
       const edgeError = validateCreateEdge(c.deps.providers, tweaks)
       if (edgeError !== null) throw new GraphQLError(edgeError, { extensions: { code: '400' } })
+      await requireWritableProject(c, args.projectId, 'viewer cannot create tasks', true)
       const result = await createSessionAction(
         { backend: c.backend, registry: c.deps.registry, queue: c.deps.queue, broadcaster: c.deps.sse.broadcaster },
         {
@@ -191,8 +195,7 @@ const resolvers: Resolvers = {
     },
     saveDiagram: async (_parent, args, ctx) => {
       const c = take(ctx)
-      const aggregate = await c.backend.get(args.sessionId)
-      if (!aggregate) throw new GraphQLError('unknown session', { extensions: { code: '404' } })
+      await requireReadableSession(c, args.sessionId)
       // ephemeral: frontend localStorage is truth for drag positions; the echo
       // stays unpersisted until diagram moves to an event-sourced overlay
       return { diagram: args.diagram, persisted: false }
@@ -200,7 +203,7 @@ const resolvers: Resolvers = {
   },
   Task: {
     __resolveReference: async (ref, ctx) => {
-      const aggregate = await take(ctx).backend.get(ref.id)
+      const aggregate = await readableSession(take(ctx), ref.id)
       return aggregate ? taskFromAggregate(aggregate) : null
     },
   },
