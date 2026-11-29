@@ -32,6 +32,22 @@ export type ActionError = { code: 400 | 404 | 409 | 500; error: string }
 export type ActionResult = ActionOk | ActionError
 
 const TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled'] as const
+const queuedSteerTails = new Map<string, Promise<void>>()
+
+async function withQueuedSteerLock<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
+  const previous = queuedSteerTails.get(sessionId) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const tail = previous.then(() => gate)
+  queuedSteerTails.set(sessionId, tail)
+  await previous
+  try {
+    return await action()
+  } finally {
+    release()
+    if (queuedSteerTails.get(sessionId) === tail) queuedSteerTails.delete(sessionId)
+  }
+}
 
 export function isTerminal(status: string): boolean {
   return (TERMINAL_STATUSES as readonly string[]).includes(status)
@@ -46,6 +62,8 @@ interface CasAppendOptions {
   deltas: (current: AggregateSession, at: string) => SessionDelta[]
   /** SSE envelope fanned out after commit. */
   sseEvent: (current: AggregateSession, at: string, version: number) => BridgeEnvelope
+  /** Called immediately after the store commit, before any fallible readback. */
+  onCommit?: () => void
 }
 
 type CasAppendResult = { code: 201; session: AggregateSession } | { code: 404 | 409; error: string }
@@ -61,7 +79,7 @@ async function casAppendSessionEvents(
   broadcaster: { emit: (envelope: BridgeEnvelope) => void },
   opts: CasAppendOptions
 ): Promise<CasAppendResult> {
-  const { backend, sessionId, guard, deltas, sseEvent } = opts
+  const { backend, sessionId, guard, deltas, sseEvent, onCommit } = opts
   for (let attempt = 0; attempt < 2; attempt++) {
     const current = await backend.get(sessionId)
     if (!current) return { code: 404, error: 'unknown session' }
@@ -78,6 +96,7 @@ async function casAppendSessionEvents(
       if (err instanceof SessionTerminatedError) return { code: 409, error: 'session already terminated' }
       throw err
     }
+    onCommit?.()
     const after = await backend.get(sessionId)
     if (!after) return { code: 404, error: 'unknown session' }
     try {
@@ -518,51 +537,7 @@ export async function steerSession(
     return { code: 409, error: 'session awaiting input; reply instead of steering' }
   }
   if (current.status === 'queued') {
-    // the pump reads the registry copy at start, so the registry moves
-    // first and the store CAS commits second — a CAS failure rolls the
-    // registry back rather than diverging execution from history
-    const reg = deps.registry.get(sessionId)
-    if (!reg || reg.status !== 'queued') return { code: 409, error: 'session already started' }
-    const previousPrompt = reg.task.prompt
-    const previousResume = reg.resume
-    try {
-      deps.registry.reprompt(sessionId, content)
-      deps.registry.clearResume(sessionId)
-    } catch {
-      return { code: 409, error: 'session already started' }
-    }
-    const result = await casAppendSessionEvents(deps.broadcaster, {
-      backend: deps.backend,
-      sessionId,
-      guard: (fresh) => {
-        if (isTerminal(fresh.status)) return 'session already terminated'
-        if (fresh.status !== 'queued') return 'session already started'
-        return null
-      },
-      deltas: (fresh, at) => [
-        { type: 'session.steer', correlationId: fresh.correlationId, at, message: content },
-      ],
-      sseEvent: (fresh, at, version) => ({
-        eventId: version,
-        type: 'session.steer',
-        sessionId,
-        correlationId: fresh.correlationId,
-        at,
-        message: content,
-        ...(fresh.tenantId !== undefined ? { tenantId: fresh.tenantId } : {}),
-      }),
-    })
-    if (result.code !== 201) {
-      try {
-        deps.registry.reprompt(sessionId, previousPrompt)
-        if (previousResume !== undefined) reg.resume = previousResume
-      } catch {
-        // still queued with the new prompt while history shows the old —
-        // surfaces on the next read; the run itself is unaffected
-      }
-      return result
-    }
-    return { code: 201, session: result.session, interrupted: false }
+    return await withQueuedSteerLock(sessionId, () => steerQueuedSession(deps, sessionId, content))
   }
   if (current.status === 'running') {
     // abort first, record second: firing the controller is synchronous and
@@ -598,4 +573,58 @@ export async function steerSession(
     return { code: 201, session: result.session, interrupted: true }
   }
   return { code: 409, error: 'session cannot be steered from its current state' }
+}
+
+async function steerQueuedSession(deps: IngressDeps, sessionId: string, content: string): Promise<SteerResult> {
+  // the pump reads the registry copy at start, so the registry moves
+  // first and the store CAS commits second — a CAS failure rolls the
+  // registry back rather than diverging execution from history
+  const reg = deps.registry.get(sessionId)
+  if (!reg || reg.status !== 'queued') return { code: 409, error: 'session already started' }
+  const previousPrompt = reg.task.prompt
+  const previousResume = reg.resume
+  try {
+    deps.registry.reprompt(sessionId, content)
+    deps.registry.clearResume(sessionId)
+  } catch {
+    return { code: 409, error: 'session already started' }
+  }
+  const token = deps.registry.queuedPromptToken(sessionId)!
+  const rollback = (): void => {
+    deps.registry.restoreQueuedState(sessionId, { prompt: previousPrompt, resume: previousResume }, token)
+  }
+  let committed = false
+  let result: CasAppendResult
+  try {
+    result = await casAppendSessionEvents(deps.broadcaster, {
+      backend: deps.backend,
+      sessionId,
+      guard: (fresh) => {
+        if (isTerminal(fresh.status)) return 'session already terminated'
+        if (fresh.status !== 'queued') return 'session already started'
+        return null
+      },
+      deltas: (fresh, at) => [
+        { type: 'session.steer', correlationId: fresh.correlationId, at, message: content },
+      ],
+      sseEvent: (fresh, at, version) => ({
+        eventId: version,
+        type: 'session.steer',
+        sessionId,
+        correlationId: fresh.correlationId,
+        at,
+        message: content,
+        ...(fresh.tenantId !== undefined ? { tenantId: fresh.tenantId } : {}),
+      }),
+      onCommit: () => { committed = true },
+    })
+  } catch (err) {
+    if (!committed) rollback()
+    throw err
+  }
+  if (result.code !== 201) {
+    if (!committed) rollback()
+    return result
+  }
+  return { code: 201, session: result.session, interrupted: false }
 }

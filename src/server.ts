@@ -26,7 +26,7 @@ import { AtlasCheckpointStore, checkpointIdFor } from './session/checkpointStore
 import type { SessionBackend } from './session/sessionBackend'
 import type { Session as AggregateSession, SessionDelta, AskHumanQuestion } from './session/types'
 import type { BridgeEnvelope } from './bridge/EventLogStore'
-import { VersionConflictError } from './session/types'
+import { mirrorSessionDelta } from './session/mirror'
 import { registerTaskRoutes } from './api/tasks'
 import { foldReplyPrompt } from './api/sessionActions'
 import { registerCostRoutes } from './api/cost'
@@ -437,24 +437,11 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
        // /runs-created sessions live only in the registry — the store stays the
        // /tasks surface, so a missing aggregate is skipped, not invented. A
        // cancelled aggregate is final: never overwrite it with the run outcome.
-       const mirror = async (delta: SessionDelta, opts?: { retry?: boolean }): Promise<void> => {
-         for (let attempt = 0; ; attempt++) {
-           const current = await runBackend.get(sessionId)
-           if (!current || current.status === 'cancelled') return
-           try {
-             await runBackend.readModifyWrite(sessionId, current.version, () => [{ ...delta, tenantId }])
-             return
-           } catch (err) {
-             if (!(err instanceof VersionConflictError)) throw err
-             if (opts?.retry) {
-               if (attempt < 2) continue
-               throw err
-             }
-             // a cancel landed between read and write — the aggregate moved on,
-             // and the store already reflects the terminal decision; mirror drops
-             return
-           }
-         }
+       const mirror = async (
+         delta: SessionDelta,
+         opts?: { retry?: boolean; guard?: (current: AggregateSession) => boolean }
+       ): Promise<void> => {
+         await mirrorSessionDelta({ backend: runBackend, sessionId, tenantId, delta, ...opts })
        }
         const at = (): string => new Date().toISOString()
         // checkpoint rows are consume-once: the follow-up hydrates the
@@ -495,7 +482,10 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
               } else if (!hydrated) {
                 logger.info('resume checkpoint gone; follow-up runs fresh', { sessionId, checkpointId: resume.checkpointId })
                 session.task.prompt = fallbackPrompt
-                await mirror({ type: 'session.steer', correlationId: session.correlationId, at: at(), message: fallbackPrompt }, { retry: true })
+                await mirror(
+                  { type: 'session.steer', correlationId: session.correlationId, at: at(), message: fallbackPrompt },
+                  { retry: true, guard: (current) => current.status === 'queued' && current.task.prompt === followup.task.prompt }
+                )
                 resume = undefined
               }
             } else {

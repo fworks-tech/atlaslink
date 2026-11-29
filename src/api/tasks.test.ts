@@ -6,7 +6,7 @@ import { EventBroadcaster } from '../bridge/EventBroadcaster'
 import { SessionQueue } from '../bridge/SessionQueue'
 import { SseHandler } from '../bridge/sseEndpoint'
 import { createAppServer } from '../server'
-import { foldReplyPrompt, MAX_FOLD_CONTEXT, MAX_FOLD_QUESTION, MAX_FOLD_REPLY, MAX_SESSION_MESSAGES } from './sessionActions'
+import { foldReplyPrompt, MAX_FOLD_CONTEXT, MAX_FOLD_QUESTION, MAX_FOLD_REPLY, MAX_SESSION_MESSAGES, steerSession } from './sessionActions'
 import { TaskRegistry } from '../tasks/taskRegistry'
 import { SessionStore } from '../session/sessionStore'
 import type { SessionBackend } from '../session/sessionBackend'
@@ -1197,6 +1197,54 @@ async function startWithProviders(dir: string) {
     else process.env.ATLASLINK_API_TOKEN = previousToken
   }
 }
+
+function queuedSteerContext() {
+  const registry = new TaskRegistry()
+  const session = registry.create({
+    member: 'the-builder',
+    prompt: 'original',
+    tenantId: 'default',
+    persisted: true,
+    id: 'ses-steer',
+    correlationId: 'cor-steer',
+    resume: { checkpointId: 'cor-original', reply: 'yes' },
+  })
+  const backend = new SessionStore()
+  const deps = {
+    backend,
+    registry,
+    queue: { declareSession: () => {} } as unknown as SessionQueue,
+    broadcaster: { emit: () => {} },
+  }
+  return { registry, session, backend, deps }
+}
+
+test('queued steer restores registry state when persistence throws before commit', async () => {
+  const { registry, session, backend, deps } = queuedSteerContext()
+  await backend.append({ type: 'session.created', sessionId: session.id, correlationId: session.correlationId, at: new Date().toISOString(), member: session.task.member, prompt: session.task.prompt, tenantId: 'default' })
+  backend.readModifyWrite = async () => { throw new Error('db down') }
+
+  await assert.rejects(steerSession(deps, session.id, 'new mission'), /db down/)
+  assert.equal(registry.get(session.id)!.task.prompt, 'original')
+  assert.deepEqual(registry.get(session.id)!.resume, { checkpointId: 'cor-original', reply: 'yes' })
+})
+
+test('queued steer keeps registry state when the write committed but readback throws', async () => {
+  const { registry, session, backend, deps } = queuedSteerContext()
+  await backend.append({ type: 'session.created', sessionId: session.id, correlationId: session.correlationId, at: new Date().toISOString(), member: session.task.member, prompt: session.task.prompt, tenantId: 'default' })
+  const get = backend.get.bind(backend)
+  let reads = 0
+  backend.get = async (id: string) => {
+    reads++
+    if (reads === 3) throw new Error('readback down')
+    return get(id)
+  }
+
+  await assert.rejects(steerSession(deps, session.id, 'new mission'), /readback down/)
+  assert.equal(registry.get(session.id)!.task.prompt, 'new mission')
+  assert.equal(registry.get(session.id)!.resume, undefined)
+  assert.equal((await get(session.id))!.task.prompt, 'new mission')
+})
 
 test('GET /providers lists the configured roster without leaking keys', async () => {
   const dir = tmpDataDir()

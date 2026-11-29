@@ -158,6 +158,21 @@ test('clearResume invalidates checkpoint recovery for a queued follow-up', () =>
   assert.throws(() => registry.clearResume(session.id), /cannot clear resume/)
 })
 
+test('queued prompt rollback requires the exact mutation token', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'm', prompt: 'original', resume: { checkpointId: 'cor-1', reply: 'yes' } })
+  registry.reprompt(session.id, 'first')
+  const first = registry.queuedPromptToken(session.id)!
+  registry.reprompt(session.id, 'second')
+  const second = registry.queuedPromptToken(session.id)!
+
+  assert.equal(registry.restoreQueuedState(session.id, { prompt: 'original', resume: { checkpointId: 'cor-1', reply: 'yes' } }, first), false)
+  assert.equal(session.task.prompt, 'second')
+  assert.equal(registry.restoreQueuedState(session.id, { prompt: 'first', resume: undefined }, second), true)
+  assert.equal(session.task.prompt, 'first')
+  assert.equal(session.resume, undefined)
+})
+
 test('abort fires the attached controller of a live run, false otherwise', () => {
   const registry = new TaskRegistry()
   const session = registry.create({ member: 'm', prompt: 'p' })

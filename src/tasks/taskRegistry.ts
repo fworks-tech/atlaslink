@@ -24,6 +24,7 @@ export function msg(error: unknown): string {
 export class TaskRegistry {
   #sessions = new Map<string, Session>()
   #abortControllers = new Map<string, AbortController>()
+  #queuedPromptTokens = new Map<string, symbol>()
 
   static #assert(status: SessionStatusType, step: string): void {
     if (status !== SessionStatus.QUEUED) {
@@ -142,7 +143,27 @@ export class TaskRegistry {
       throw new Error(`cannot reprompt session in status "${session.status}"`)
     }
     session.task.prompt = prompt
+    this.#queuedPromptTokens.set(id, Symbol())
     return session
+  }
+
+  queuedPromptToken(id: string): symbol | undefined {
+    return this.#queuedPromptTokens.get(id)
+  }
+
+  restoreQueuedState(
+    id: string,
+    state: { prompt: string; resume?: { checkpointId: string; reply: string } },
+    token: symbol
+  ): boolean {
+    const session = this.#sessions.get(id)
+    if (!session) throw new Error(`unknown session "${id}"`)
+    if (session.status !== SessionStatus.QUEUED || this.#queuedPromptTokens.get(id) !== token) return false
+    session.task.prompt = state.prompt
+    if (state.resume === undefined) delete session.resume
+    else session.resume = state.resume
+    this.#queuedPromptTokens.set(id, Symbol())
+    return true
   }
 
   clearResume(id: string): Session {
