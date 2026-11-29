@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { PostgresBackend } from './postgresBackend'
 import { workspacePathFor, workspaceRootFor } from '../workspace'
 import { applyTenantMigration, inspectTenantMigration } from './tenantMigration'
+import { persistJournal } from './tenantMigrationJournal'
 import {
   failOnUpdate,
   hasExactEntry,
@@ -422,6 +423,113 @@ for (const dialect of ['sqlite', 'postgres'] as const) {
         assert.equal(hasExactEntry(join(dataDir, 'workspaces', 'Tenant')), true)
         assert.equal(hasExactEntry(join(dataDir, 'workspaces', 'tenant')), false)
       } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration stores directory identity without numeric precision loss`, async () => {
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        let renames = 0
+
+        await assert.rejects(
+          applyTenantMigration(db, dataDir, plan, (from, to) => {
+            renames += 1
+            if (renames === 2) throw new Error('injected rename failure')
+            renameSync(from, to)
+          }),
+          /directory migration incomplete/
+        )
+        const journal = JSON.parse(fs.readFileSync(join(dataDir, '.tenant-migration-journal.json'), 'utf8')) as {
+          directories: Array<{ dev: unknown; ino: unknown }>
+        }
+        assert.ok(journal.directories.length > 0)
+        for (const entry of journal.directories) {
+          assert.equal(typeof entry.dev, 'string')
+          assert.equal(typeof entry.ino, 'string')
+        }
+      } finally {
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration syncs the journal directory when reusing an existing journal`, async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('directory sync is a no-op on Windows')
+      return
+    }
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        persistJournal(dataDir, plan)
+
+        t.mock.method(fs, 'fsyncSync', () => {
+          throw new Error('injected directory sync failure')
+        })
+        syncBuiltinESMExports()
+        assert.throws(() => persistJournal(dataDir, plan), /injected directory sync failure/)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
+      } finally {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+        rmSync(dataDir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  test(`${dialect}: tenant migration syncs journaled destinations before removing the journal`, async (t) => {
+    if (process.platform === 'win32') {
+      t.skip('directory sync is a no-op on Windows')
+      return
+    }
+    await withDb(dialect, async (db) => {
+      const dataDir = makeDataDir()
+      try {
+        await seedTenant(db, 'Tenant', 'a')
+        seedDirectories(dataDir, 'Tenant')
+        const plan = await inspectTenantMigration(db, dataDir)
+        let renames = 0
+
+        await assert.rejects(
+          applyTenantMigration(db, dataDir, plan, (from, to) => {
+            renames += 1
+            if (renames === 2) throw new Error('injected rename failure')
+            renameSync(from, to)
+          }),
+          /directory migration incomplete/
+        )
+        renameSync(join(dataDir, 'workspaces', 'Tenant'), join(dataDir, 'workspaces', 'tenant'))
+
+        const retry = await inspectTenantMigration(db, dataDir)
+        assert.deepEqual(retry.mappings, [])
+        assert.deepEqual(retry.directoryMoves, [])
+        const origOpen = fs.openSync
+        t.mock.method(fs, 'openSync', ((path: unknown, ...args: unknown[]) => {
+          if (typeof path === 'string' && (path.endsWith('workspaces') || path.endsWith('agent-sessions'))) {
+            throw new Error('injected destination sync failure')
+          }
+          return (origOpen as (...callArgs: unknown[]) => unknown)(path, ...args)
+        }) as typeof fs.openSync)
+        syncBuiltinESMExports()
+        await assert.rejects(applyTenantMigration(db, dataDir, retry), /final verification failed/)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), true)
+
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+        await applyTenantMigration(db, dataDir, retry)
+        assert.equal(existsSync(join(dataDir, '.tenant-migration-journal.json')), false)
+      } finally {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
         rmSync(dataDir, { recursive: true, force: true })
       }
     })

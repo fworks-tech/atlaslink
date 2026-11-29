@@ -22,16 +22,16 @@ export interface DirectoryIdentity {
   name: string
   from: string
   to: string
-  dev: number
-  ino: number
+  dev: string
+  ino: string
 }
 
 export interface JournalDirectory {
   root: DirectoryRoot
   name: string
   to: string
-  dev: number
-  ino: number
+  dev: string
+  ino: string
 }
 
 export interface MigrationJournal {
@@ -73,8 +73,8 @@ export function readJournal(dataDir: string): MigrationJournal | null {
       typeof to !== 'string' ||
       name.toLowerCase() !== to ||
       !isValidTenantId(to) ||
-      typeof dev !== 'number' ||
-      typeof ino !== 'number'
+      typeof dev !== 'string' ||
+      typeof ino !== 'string'
     )
   ) {
     throw new Error('invalid tenant migration journal')
@@ -105,8 +105,8 @@ export function hasExactEntry(path: string): boolean {
 }
 
 export function assertDirectoryIdentity(path: string, identity: JournalDirectory): void {
-  const stat = lstatSync(path)
-  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== identity.dev || stat.ino !== identity.ino) {
+  const stat = lstatSync(path, { bigint: true })
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev.toString() !== identity.dev || stat.ino.toString() !== identity.ino) {
     throw new Error(`tenant directory identity changed: ${path}`)
   }
 }
@@ -152,8 +152,8 @@ function assertExistingJournalMatches(plan: TenantMigrationPlan, existing: Migra
       const root = basename(dirname(from))
       const identity = directories.get(`${root}:${basename(from)}->${basename(to)}`)
       if (!identity) return true
-      const stat = lstatSync(from)
-      return identity.dev !== stat.dev || identity.ino !== stat.ino
+      const stat = lstatSync(from, { bigint: true })
+      return identity.dev !== stat.dev.toString() || identity.ino !== stat.ino.toString()
     })
   if (mismatch) throw new Error('tenant migration journal does not match the current plan')
 }
@@ -169,9 +169,9 @@ function journalDirectories(plan: TenantMigrationPlan): JournalDirectory[] {
     if (!plan.mappings.some((mapping) => mapping.from === name && mapping.to === canonical)) {
       throw new Error('tenant directory has no matching database identity')
     }
-    const stat = lstatSync(from)
+    const stat = lstatSync(from, { bigint: true })
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`invalid tenant directory: ${from}`)
-    return { root, name, to: canonical, dev: stat.dev, ino: stat.ino }
+    return { root, name, to: canonical, dev: stat.dev.toString(), ino: stat.ino.toString() }
   })
 }
 
@@ -206,9 +206,15 @@ export function persistJournal(dataDir: string, plan: TenantMigrationPlan): void
   const existing = readJournal(dataDir)
   if (existing) {
     assertExistingJournalMatches(plan, existing)
+    syncDirectory(dirname(journalPath(dataDir)))
     return
   }
   publishJournal(dataDir, { version: 1, mappings: plan.mappings, directories: journalDirectories(plan) })
+}
+
+export function syncJournalDestinations(dataDir: string, journal: MigrationJournal): void {
+  const parents = new Set(journal.directories.map((entry) => resolve(dataDir, entry.root)))
+  for (const parent of parents) syncDirectory(parent)
 }
 
 export function removeJournal(dataDir: string): void {

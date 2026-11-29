@@ -11,6 +11,7 @@ import {
   readJournal,
   removeJournal,
   syncDirectory,
+  syncJournalDestinations,
   type DirectoryIdentity,
   type DirectoryInspection,
 } from './tenantMigrationJournal'
@@ -88,7 +89,7 @@ function inspectDirectories(dataDir: string): DirectoryInspection {
     for (const name of entries) {
       const canonical = name.toLowerCase()
       const from = join(base, name)
-      const stat = lstatSync(from)
+      const stat = lstatSync(from, { bigint: true })
       if (!stat.isDirectory() || stat.isSymbolicLink() || !isValidTenantId(canonical)) {
         collisions.push({ kind: 'directory', canonical, path: from })
         continue
@@ -98,8 +99,8 @@ function inspectDirectories(dataDir: string): DirectoryInspection {
         name,
         from,
         to: join(base, canonical),
-        dev: stat.dev,
-        ino: stat.ino,
+        dev: stat.dev.toString(),
+        ino: stat.ino.toString(),
       }
       identities.push(identity)
       const group = grouped.get(canonical) ?? []
@@ -319,6 +320,7 @@ export async function applyTenantMigration(
     if (final.mappings.length > 0 || final.directoryMoves.length > 0) {
       throw new Error('tenant state is incomplete')
     }
+    if (journal) syncJournalDestinations(dataDir, journal)
     removeJournal(dataDir)
     return final
   } catch (err) {
