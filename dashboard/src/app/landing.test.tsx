@@ -39,14 +39,14 @@ describe("landing page", () => {
 describe("DemoBanner", () => {
   it("shows for anonymous visitors with a login link", () => {
     render(<DemoBanner />);
-    expect(screen.getByText(/demo/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /sign in to keep your sessions/i }).getAttribute("href")).toBe("/login");
+    expect(screen.getByText(/sign in to access your atlaslink workspace/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /^sign in$/i }).getAttribute("href")).toBe("/login");
   });
 
   it("hides for authenticated visitors", () => {
     authMock.mockReturnValue({ session: { jwt: "j", email: "a@b.c", userId: "u" }, signOut: () => {} });
     render(<DemoBanner />);
-    expect(screen.queryByText(/demo/i)).toBeNull();
+    expect(screen.queryByText(/sign in to access your atlaslink workspace/i)).toBeNull();
   });
 });
 

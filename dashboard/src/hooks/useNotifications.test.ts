@@ -54,6 +54,7 @@ describe("useNotifications", () => {
     authMock.session = { jwt: "test-jwt", email: "t@e.com", userId: "u-1" };
     FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, ticket: "tkt.jwt.sig", expiresAt: new Date().toISOString() })));
     apiMock.getNotifications.mockResolvedValue({
       ok: true,
       notifications: NOTIFS,
@@ -75,13 +76,15 @@ describe("useNotifications", () => {
     await waitFor(() => expect(result.current.unreadCount).toBe(1));
     expect(result.current.notifications).toHaveLength(1);
     expect(result.current.unreadBySession).toEqual({ "ses-a": 1 });
-    // no API host configured → BFF fallback stream
-    expect(FakeEventSource.instances[0]?.url).toBe("/api/notifications/stream");
+    // no API host configured → BFF stream with a short-lived ticket
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    expect(FakeEventSource.instances[0].url).toBe("/api/notifications/stream?ticket=tkt.jwt.sig");
   });
 
   it("prepends live bells and marks them read", async () => {
     const { result } = renderHook(() => useNotifications());
     await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
     const es = FakeEventSource.instances[0];
     act(() => {
       es.emit("notification.created", {
@@ -105,6 +108,7 @@ describe("useNotifications stream robustness", () => {
     vi.clearAllMocks();
     FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, ticket: "tkt.jwt.sig", expiresAt: new Date().toISOString() })));
     authMock.session = { jwt: "test-jwt", email: "t@e.com", userId: "u-1" };
     apiMock.getNotifications.mockResolvedValue({
       ok: true,
@@ -124,6 +128,7 @@ describe("useNotifications stream robustness", () => {
   it("ignores redelivered frames instead of double-counting", async () => {
     const { result } = renderHook(() => useNotifications());
     await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
     const es = FakeEventSource.instances[0];
     const bell = {
       notification: { id: "n-2", userId: "u-1", sessionId: "ses-b", kind: "reply", excerpt: "ack", readAt: null, createdAt: "2026-11-14T10:01:00Z" },
@@ -154,13 +159,26 @@ describe("useNotifications stream robustness", () => {
     off.unmount();
   });
 
-  it("tears down the stream on sign-out and reconnects on sign-in", async () => {
-    const { rerender, unmount } = renderHook(() => useNotifications());
+  it("opens no unauthenticated stream when the ticket request fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: false }, { status: 401 })));
+    const { result, unmount } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(FakeEventSource.instances).toHaveLength(0);
+    unmount();
+  });
+
+  it("tears down the stream and clears bells on sign-out, then reconnects on sign-in", async () => {
+    const { result, rerender, unmount } = renderHook(() => useNotifications());
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
     const first = FakeEventSource.instances[0];
     authMock.session = null;
     rerender();
     expect(first.closed).toBe(true);
+    expect(result.current.notifications).toHaveLength(0);
+    expect(result.current.unreadCount).toBe(0);
     authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
     rerender();
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));

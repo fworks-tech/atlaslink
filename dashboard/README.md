@@ -18,18 +18,16 @@ npm start
 cd dashboard && npm run dev
 ```
 
-Open http://localhost:3001. The browser stays same-origin: every `/api/*`
-request is handled by `src/app/api/[...path]/route.ts`, a small BFF proxy that
-forwards to the daemon and injects the gate token **server-side** (so no secret
-ever ships in the client bundle; `next.config.ts` rewrites cannot set request
-headers, hence the route handler). SSE streams back through it verbatim.
+Open http://localhost:3001 and sign in. The browser stays same-origin: every
+`/api/*` request is handled by `src/app/api/[...path]/route.ts`, a small BFF
+proxy that forwards the browser bearer to the daemon. Protected routes reject
+anonymous or malformed credentials before any upstream request; the BFF never
+injects a shared system token. SSE streams back through it verbatim.
 
-`ATLASLINK_API_URL` and `ATLASLINK_API_TOKEN` configure the proxy (see
-`.env.example`). The loopback default is unauthenticated per the auth gate
-contract (`src/api/auth.ts`). In production on Vercel (`atlas.flabs.tech`)
-`ATLASLINK_API_URL` points at the production API
-(`https://api.atlas.flabs.tech`); the BFF proxy forwards
-`ATLASLINK_API_TOKEN` server-side.
+`ATLASLINK_API_URL` configures the proxy (see `.env.example`). In production on
+Vercel (`atlas.flabs.tech`) it points at the production API
+(`https://api.atlas.flabs.tech`). The daemon must set `ATLASLINK_JWT_SECRET`; it
+remains responsible for verifying JWTs, API keys, expiry, and tenant scope.
 
 The dashboard polls `GET /api/health` (`hooks/useBackendHealth.ts`, 7s timeout, 1.5s while
 waking / 15s while healthy) and shows a blocking overlay

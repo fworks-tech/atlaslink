@@ -66,7 +66,7 @@ export function checkBearer(
 const ROOM_UPGRADE_PATTERN = /^\/v1\/sessions\/[^/]+\/room$/
 
 /** SSE streams browsers read with EventSource (no header support): ticket only here. */
-const SSE_TICKET_PATTERN = /^\/v1\/(events(\/[^/]+)?|projects\/[^/]+\/events)$/
+const SSE_TICKET_PATTERN = /^\/v1\/(events(\/[^/]+)?|projects\/[^/]+\/events|notifications\/stream)$/
 
 function queryBearer(query: unknown): string | undefined {
   const q = query as { ticket?: unknown; token?: unknown } | undefined

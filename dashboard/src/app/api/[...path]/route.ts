@@ -3,8 +3,33 @@ import { NextRequest, NextResponse } from "next/server";
 // Daemon origin, read at runtime (server-side). Dev defaults to the loopback
 // daemon; production sets it to the EC2 backend URL.
 const API_URL = process.env.ATLASLINK_API_URL ?? "http://127.0.0.1:3000";
-// Gate token, server-side only — the browser bundle never sees it.
-const API_TOKEN = process.env.ATLASLINK_API_TOKEN;
+const PUBLIC_PATHS = new Set(["health", "auth/login", "auth/register"]);
+
+function isPublicPath(path: string[]): boolean {
+  return PUBLIC_PATHS.has(path.join("/"));
+}
+
+function isBearer(value: string | null): value is string {
+  return value !== null && /^Bearer \S+$/.test(value);
+}
+
+function isSafePath(path: string[]): boolean {
+  return path.every((segment) =>
+    segment.length > 0
+    && segment !== "."
+    && segment !== ".."
+    && !/[\\/?#\u0000-\u001f]/.test(segment)
+    && !/%(?:2f|5c|3f|23|00)/i.test(segment)
+  );
+}
+
+function isStreamPath(path: string[]): boolean {
+  const joined = path.join("/");
+  return joined === "events"
+    || /^events\/[^/]+$/.test(joined)
+    || /^projects\/[^/]+\/events$/.test(joined)
+    || joined === "notifications/stream";
+}
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -25,6 +50,9 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
   }
 
   const { path } = await ctx.params;
+  if (!isSafePath(path)) {
+    return NextResponse.json({ ok: false, error: "invalid path" }, { status: 400 });
+  }
   // path may be an empty array for a bare /api request
   // daemon API routes are versioned under /v1; /health stays on the root app
   const daemonPath = path.join("/");
@@ -36,14 +64,16 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
     if (["host", "connection", "content-length", "cookie", "x-forwarded-for", "x-real-ip"].includes(lower)) continue;
     headers.set(key, value);
   }
-  // auth is injected here, so the daemon gate stays armed without ever leaking
-  // the token into the client (rewrites cannot set request headers — this BFF
-  // route handler is the single place /api/* auth is attached). A browser
-  // bearer (per-user JWT) is forwarded as-is so per-user auth and tenant
-  // scoping work end-to-end; the shared legacy token is the fallback.
+  // The daemon is the credential verifier. The BFF only requires a browser
+  // bearer on protected routes; it must never upgrade anonymous visitors to
+  // the shared system token.
   const browserAuth = req.headers.get("authorization");
+  const streamTicket = req.nextUrl.searchParams.get("ticket");
+  const authorized = isBearer(browserAuth) || (req.method === "GET" && isStreamPath(path) && Boolean(streamTicket));
+  if (!isPublicPath(path) && !authorized) {
+    return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
+  }
   if (browserAuth) headers.set("authorization", browserAuth);
-  else if (API_TOKEN) headers.set("authorization", `Bearer ${API_TOKEN}`);
 
   const body = method === "get" ? undefined : await req.text();
   if (body !== undefined) headers.set("content-type", req.headers.get("content-type") ?? "application/json");

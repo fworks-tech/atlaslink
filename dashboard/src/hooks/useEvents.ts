@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { BridgeEvent } from "@/lib/types";
-import { loadAuth } from "@/lib/auth";
+import { loadAuth, subscribeAuth } from "@/lib/auth";
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 
@@ -47,15 +47,16 @@ export interface TypingSignal {
 }
 
 /**
- * Subscribes to the daemon's global SSE stream through the Next.js rewrite
- * (/api/events). Reconnection is managed manually so the state is observable:
- * onerror closes the stream, backs off exponentially with jitter (1s → 2s → 4s …
- * capped at 30s + random(0–1s)), and reconnects. The last received eventId is
- * persisted to sessionStorage so reconnections resume cleanly via
- * Last-Event-ID. `connection` drives the sidebar indicator.
+ * Subscribes to the daemon's global SSE stream with a short-lived ticket,
+ * directly or through the same-origin BFF. Reconnection is managed manually so
+ * the state is observable: onerror closes the stream, backs off exponentially
+ * with jitter (1s → 2s → 4s … capped at 30s + random(0–1s)), and reconnects. The
+ * last received eventId is persisted to sessionStorage so reconnections resume
+ * cleanly via Last-Event-ID. `connection` drives the sidebar indicator.
  */
 export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [identity, setIdentity] = useState<string | null>(() => loadAuth()?.jwt ?? null);
   const [events, setEvents] = useState<BridgeEvent[]>([]);
   // typing rides the same stream but stays out of the event buffer — a
   // heartbeat every few seconds must not evict real session events
@@ -64,6 +65,22 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const esRef = useRef<EventSource | null>(null);
   const lastEventId = useRef<string | null>(null);
+  const previousIdentity = useRef(identity);
+
+  useEffect(() => subscribeAuth(() => setIdentity(loadAuth()?.jwt ?? null)), []);
+
+  useEffect(() => {
+    if (previousIdentity.current === identity) return;
+    previousIdentity.current = identity;
+    setEvents([]);
+    setSessionTyping([]);
+    lastEventId.current = null;
+    try {
+      sessionStorage.removeItem(LAST_EVENT_ID_KEY);
+    } catch {
+      // A blocked store must not prevent identity cleanup.
+    }
+  }, [identity]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -102,7 +119,14 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
 
     const connect = (): void => {
       setConnection("connecting");
-      const savedId = lastEventId.current ?? sessionStorage.getItem(LAST_EVENT_ID_KEY);
+      let savedId = lastEventId.current;
+      if (savedId === null) {
+        try {
+          savedId = sessionStorage.getItem(LAST_EVENT_ID_KEY);
+        } catch {
+          savedId = null;
+        }
+      }
 
       const openStream = (url: string): void => {
         if (cancelled) return;
@@ -125,32 +149,37 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
         };
       };
 
-      // Direct browser stream (A3): ticket via BFF (REST-only), bytes direct
-      // from the API host. Falls back to the BFF proxy when no public API
-      // URL is configured or the ticket fetch fails. The ticket must be cut
-      // for the signed-in tenant — forward the browser bearer so the BFF
-      // does not fall back to the shared legacy token.
-      const directBase = process.env.NEXT_PUBLIC_ATLASLINK_API_URL?.replace(/\/$/, "");
-      const fallbackUrl = savedId ? `/api/events?lastEventId=${savedId}` : "/api/events";
-      if (!directBase) {
-        openStream(fallbackUrl);
+      // EventSource cannot attach the browser JWT. Every stream therefore uses
+      // a short-lived ticket, direct to the API host when configured or through
+      // the same-origin BFF. A failed ticket request must not fall back to an
+      // unauthenticated identity.
+      if (!identity) {
+        setConnection("disconnected");
         return;
       }
-      const session = loadAuth();
-      const ticketInit: RequestInit = session?.jwt
-        ? { method: "POST", headers: { Authorization: `Bearer ${session.jwt}` } }
-        : { method: "POST" };
-      void fetch("/api/auth/stream-ticket", ticketInit)
+      const directBase = process.env.NEXT_PUBLIC_ATLASLINK_API_URL?.replace(/\/$/, "");
+      void fetch("/api/auth/stream-ticket", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${identity}` },
+      })
         .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`ticket ${res.status}`))))
         .then((body: unknown) => {
+          if (cancelled) return;
           const ticket = (body as { ticket?: unknown }).ticket;
           if (typeof ticket !== "string" || ticket.length === 0) throw new Error("no ticket");
           const query = savedId
             ? `ticket=${encodeURIComponent(ticket)}&lastEventId=${encodeURIComponent(savedId)}`
             : `ticket=${encodeURIComponent(ticket)}`;
-          openStream(`${directBase}/v1/events?${query}`);
+          const base = directBase ? `${directBase}/v1/events` : "/api/events";
+          openStream(`${base}?${query}`);
         })
-        .catch(() => openStream(fallbackUrl));
+        .catch(() => {
+          if (cancelled) return;
+          setConnection("disconnected");
+          const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempt.current, RECONNECT_MAX_MS);
+          attempt.current += 1;
+          timer.current = setTimeout(connect, delay);
+        });
     };
 
     connect();
@@ -160,7 +189,7 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
       esRef.current?.close();
       esRef.current = null;
     };
-  }, [enabled]);
+  }, [enabled, identity]);
 
   return { connection, events, sessionTyping };
 }

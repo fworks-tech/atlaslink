@@ -67,13 +67,23 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   // The stream follows the signed-in identity: sign-out closes it, sign-in
   // reconnects, and anonymous visitors never open a doomed 401 stream.
   const identity = loadAuth()?.jwt ?? null;
+  const previousIdentity = useRef(identity);
+  useEffect(() => {
+    if (previousIdentity.current === identity) return;
+    previousIdentity.current = identity;
+    notificationsRef.current = [];
+    setNotifications([]);
+    setUnreadCount(0);
+    setUnreadBySession({});
+    setError(null);
+  }, [identity]);
   useEffect(() => {
     if (!poll || !identity) return;
     let cancelled = false;
-    const url = (ticket?: string): string => {
+    const url = (ticket: string): string => {
       const directBase = process.env.NEXT_PUBLIC_ATLASLINK_API_URL?.replace(/\/$/, "");
-      if (directBase && ticket) return `${directBase}/v1/notifications/stream?ticket=${encodeURIComponent(ticket)}`;
-      return "/api/notifications/stream";
+      const base = directBase ? `${directBase}/v1/notifications/stream` : "/api/notifications/stream";
+      return `${base}?ticket=${encodeURIComponent(ticket)}`;
     };
     const listen = (streamUrl: string): void => {
       if (cancelled) return;
@@ -100,27 +110,22 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
         esRef.current = null;
       };
     };
-    const directBase = process.env.NEXT_PUBLIC_ATLASLINK_API_URL?.replace(/\/$/, "");
-    if (!directBase) {
-      listen(url());
-      return () => {
-        cancelled = true;
-        esRef.current?.close();
-        esRef.current = null;
-      };
-    }
     const session = loadAuth();
-    const ticketInit: RequestInit = session?.jwt
-      ? { method: "POST", headers: { Authorization: `Bearer ${session.jwt}` } }
-      : { method: "POST" };
-    void fetch("/api/auth/stream-ticket", ticketInit)
+    if (!session?.jwt) return;
+    void fetch("/api/auth/stream-ticket", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.jwt}` },
+    })
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`ticket ${res.status}`))))
       .then((body: unknown) => {
+        if (cancelled) return;
         const ticket = (body as { ticket?: unknown }).ticket;
         if (typeof ticket !== "string" || ticket.length === 0) throw new Error("no ticket");
         listen(url(ticket));
       })
-      .catch(() => listen(url()));
+      .catch(() => {
+        // Polling remains the source of truth when a live ticket is unavailable.
+      });
     return () => {
       cancelled = true;
       esRef.current?.close();

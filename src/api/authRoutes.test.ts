@@ -458,6 +458,9 @@ test('POST /auth/stream-ticket — issues a short-lived ticket that opens SSE vi
     // same ticket opens the SSE stream via query (EventSource has no headers)
     const stream = await collectStream(`http://127.0.0.1:${port}/v1/events?ticket=${encodeURIComponent(body.ticket)}`, {}, 800)
     assert.ok(stream.includes('keep-alive'), `expected SSE keep-alive, got: ${stream.slice(0, 200)}`)
+
+    const notifications = await collectStream(`http://127.0.0.1:${port}/v1/notifications/stream?ticket=${encodeURIComponent(body.ticket)}`, {}, 800)
+    assert.ok(notifications.includes('keep-alive'), `expected notification SSE keep-alive, got: ${notifications.slice(0, 200)}`)
   } finally {
     await close()
   }

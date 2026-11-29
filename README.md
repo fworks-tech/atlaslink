@@ -51,7 +51,7 @@ Atlaslink is an experimental shared workspace built on **[Agenthood](https://git
 ```bash
 # 1. Install and configure Atlaslink (runs the git-hook wiring on install)
 npm install
-cp .env.example .env   # then set OPENCODE_API_KEY (zen/go tier)
+cp .env.example .env   # set OPENCODE_API_KEY and ATLASLINK_JWT_SECRET
 
 # 2. Run the daemon and dashboard together
 npm start                 # backend on :3000
@@ -131,9 +131,8 @@ RDS Postgres, SSM secrets, and a GitHub Actions deploy after green CI. Follow
 [`docs/runbooks/aws-deploy.md`](docs/runbooks/aws-deploy.md).
 
 ```bash
-# Local dashboard → production API (token from /atlaslink/ATLASLINK_API_TOKEN)
+# Local dashboard → production API (sign in through the dashboard)
 echo 'ATLASLINK_API_URL=https://api.atlas.flabs.tech' >> dashboard/.env.local
-echo 'ATLASLINK_API_TOKEN=<from SSM>' >> dashboard/.env.local
 ```
 
 ### Docker
@@ -145,7 +144,7 @@ docker run -p 3000:3000 --env-file .env atlaslink
 
 ### Vercel (dashboard)
 
-The dashboard at [atlas.flabs.tech](https://atlas.flabs.tech) is a Next.js app with a BFF proxy (`/api/*` → backend). Set `ATLASLINK_API_URL` and `ATLASLINK_API_TOKEN` as server-side env vars; changing them requires a redeploy.
+The dashboard at [atlas.flabs.tech](https://atlas.flabs.tech) is a Next.js app with a BFF proxy (`/api/*` → backend). Set `ATLASLINK_API_URL` as a server-side env var; users authenticate through the dashboard, and the BFF forwards their bearer without a shared-token fallback.
 
 ### Oracle Cloud Always Free (retired)
 

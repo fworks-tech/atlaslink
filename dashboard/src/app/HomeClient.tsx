@@ -12,6 +12,7 @@ import { SessionThread } from "@/components/SessionThread";
 import { ApprovalInbox } from "@/components/ApprovalInbox";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useProjects } from "@/hooks/useProjects";
+import { useAuth } from "@/hooks/useAuth";
 import { useSessions } from "@/hooks/useSessions";
 import { useDraftFlow } from "@/hooks/useDraftFlow";
 import type { AgentConfig } from "@/lib/config";
@@ -48,6 +49,7 @@ function isPhoneViewport(): boolean {  try {
 function HomeInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { session } = useAuth();
   const rawSession = searchParams.get("session");
   const rawProject = searchParams.get("project");
   const rawQ = searchParams.get("q");
@@ -80,8 +82,8 @@ function HomeInner() {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   // the composer requires a project — a tenant with none gets its inbox on load
   useEffect(() => {
-    if (!projectsLoading) void ensureInbox();
-  }, [projectsLoading, ensureInbox]);
+    if (session && !projectsLoading) void ensureInbox();
+  }, [session, projectsLoading, ensureInbox]);
   useEffect(() => {
     saveSidebarOpen(sidebarOpen);
   }, [sidebarOpen]);
@@ -244,9 +246,8 @@ function HomeInner() {
   // list page, so fetch the single row instead of leaving context empty.
   // hydrateSession records failures in the sessions error state, which the
   // banner below renders while no session is selected.
-  // A 404 means the shared id no longer exists (demo storage resets on
-  // restart) — the page must say so once instead of letting hydrate failures
-  // bounce generic reload hints forever.
+  // A 404 means the shared id no longer exists — the page must say so once
+  // instead of letting hydrate failures bounce generic reload hints forever.
   const [dismissedSessionsError, setDismissedSessionsError] = useState(false);
   const [sharedSessionGoneId, setSharedSessionGoneId] = useState<string | null>(null);
   useEffect(() => {
@@ -551,7 +552,7 @@ function HomeInner() {
             </header>
             {sharedSessionGone ? (
               <div role="alert" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm text-gold">
-                <span>That room is gone. Demo storage resets on restart. Start a new session.</span>
+                <span>That room is no longer available. Start a new session.</span>
                 <button type="button" onClick={handleCloseSession} className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-background transition-opacity hover:opacity-90">Start a new session</button>
               </div>
             ) : sessionsError && !selectedSession && !dismissedSessionsError ? (

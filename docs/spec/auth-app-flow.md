@@ -1,7 +1,7 @@
 # Auth-Gated App Flow + Landing Page — Specification
 
 **Date:** 2026-09-17
-**Status:** Accepted
+**Status:** Accepted — amended 2026-11-29 to remove anonymous privileged demo access
 **Input:** user direction 2026-09-17 (projects belong to users; `/` becomes a landing page; app at `/atlas`; "My Atlas" entry point)
 **Reference:** agenthood-site landing (c:\github\agenthood-site)
 
@@ -20,7 +20,7 @@ even though the daemon has had complete JWT auth + tenant scoping since ADR-008.
 | Decision | Choice |
 |---|---|
 | App route | `/` becomes the landing page; the app moves to `/atlas` |
-| Anonymous access | Public demo: `/atlas` works without an account on the shared tenant, with a "sign in to keep your sessions" banner; signing in upgrades the tenant |
+| Anonymous access | Account required: `/atlas` shows a sign-in notice, and the BFF rejects anonymous or malformed credentials on protected routes without a shared-token fallback |
 | Sessions ↔ projects | Every session belongs to a project; a per-user default project ("inbox") is auto-created at registration; the composer requires a project |
 | Landing scope | Mirror agenthood-site's structure with Atlaslink copy |
 
@@ -28,13 +28,14 @@ even though the daemon has had complete JWT auth + tenant scoping since ADR-008.
 
 ### Phase 1 — `feat/auth-session` (dashboard auth plumbing, no routing change)
 
-The daemon needs nothing; everything is dashboard-side.
+The daemon only needs to accept short-lived tickets on the event and
+notification stream handshakes; identity and session storage remain dashboard-side.
 
 - `dashboard/src/lib/auth.ts`: JWT storage (localStorage `atlaslink:auth:jwt`,
   corruption-tolerant like `uiPrefs.ts`), decode payload (sub/tenant/email claims
   without verification — server verifies), `saveAuth/clearAuth/loadAuth`.
-- `fetchJSON` attaches `Authorization: Bearer <jwt>` when present (browser header
-  wins over the BFF's legacy-token fallback — the BFF already forwards it, `route.ts:44-45`).
+- `fetchJSON` attaches `Authorization: Bearer <jwt>` when present. The BFF
+  forwards that bearer unchanged and never injects a shared system token.
 - `/login` route: register + login forms (email/password) posting to `/api/auth/register`
   / `/api/auth/login`, storing the returned JWT, redirecting to `/atlas`.
 - Header: "My Atlas" button (anonymous → `/login`, authenticated → `/atlas` showing
@@ -46,8 +47,8 @@ The daemon needs nothing; everything is dashboard-side.
 - [ ] Login with the same credentials works; wrong password surfaces a form error
 - [ ] `fetchJSON` sends the browser bearer on every call when logged in; requests
       then resolve into the user's tenant (empty first — their own sessions)
-- [ ] Sign-out clears the JWT; anonymous calls fall back to the shared token
-- [ ] Invalid/expired JWT: any 401 clears storage and the UI returns to demo mode
+- [ ] Sign-out clears the JWT and protected BFF calls return `401`
+- [ ] Invalid/expired JWT: any 401 clears storage and the UI returns to the signed-out state
 
 ### Phase 2 — `feat/landing-page` (landing + app move)
 
@@ -104,5 +105,5 @@ The daemon needs nothing; everything is dashboard-side.
 
 - Rate limiting on register/login (daemon has a root rate limit; rely on it first).
 - Password recovery (no mailer) — file an issue when needed.
-- Whether the demo tenant should get a distinct display label ("demo") in the UI —
-  deferred to Phase 2 polish.
+- Public demo access was removed on 2026-11-29. A future demo must use separate,
+  read-only credentials and must not expose agent execution or private tenant data.

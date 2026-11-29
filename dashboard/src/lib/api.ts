@@ -17,10 +17,9 @@ const API_BASE = "/api";
 
 /**
  * Minimal typed fetch wrapper for the daemon surface. The browser only ever
- * talks same-origin to /api/* — src/app/api/[...path]/route.ts forwards to the
- * daemon and injects the gate token server-side, so no secret touches the
- * client bundle. Errors are folded into ApiError so callers can branch on
- * status.
+ * talks same-origin to /api/* — src/app/api/[...path]/route.ts forwards the
+ * browser bearer to the daemon and rejects anonymous protected requests.
+ * Errors are folded into ApiError so callers can branch on status.
  */
 export async function fetchJSON<T>(
   path: string,
@@ -30,10 +29,8 @@ export async function fetchJSON<T>(
   const headers = new Headers(rest.headers);
   // a caller-provided content type wins over the JSON default
   if (rest.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  // the browser bearer upgrades the request from the shared legacy token into
-  // the signed-in user's tenant — a caller-provided authorization wins; a 401
-  // invalidates the stored session (expired/rotated) so the UI falls back to
-  // demo mode on the next render
+  // A caller-provided authorization wins; a 401 invalidates the stored session
+  // (expired/rotated) so the UI can return to the signed-out state.
   if (!headers.has("Authorization")) {
     const session = loadAuth();
     if (session) headers.set("Authorization", `Bearer ${session.jwt}`);
@@ -271,8 +268,8 @@ export interface RoomMember {
 
 /**
  * Live roster of the WS room. Poll this — the browser cannot hold a socket
- * (the BFF cannot proxy WS upgrades and the gate token stays server-side),
- * so presence reads through the same BFF forwarding as every other call.
+ * because the BFF cannot proxy WS upgrades, so presence reads through the
+ * same authenticated BFF forwarding as every other call.
  */
 export function getRoomMembers(sessionId: string): Promise<{ ok: boolean; members: RoomMember[] }> {
   return fetchJSON<{ ok: boolean; members: RoomMember[] }>(`/sessions/${encodeURIComponent(sessionId)}/room/members`);

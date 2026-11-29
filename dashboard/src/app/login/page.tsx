@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { login, registerAccount, ApiError } from "@/lib/api";
 import FadeIn from "@/components/FadeIn";
 
@@ -113,12 +112,6 @@ export default function LoginPage() {
             )}
           </p>
         </div>
-        <p className="mt-4 text-center text-xs text-muted">
-          Just looking around?{" "}
-          <Link href="/atlas" className="text-accent underline">
-            Try the demo. No account needed
-          </Link>
-        </p>
       </FadeIn>
     </main>
   );

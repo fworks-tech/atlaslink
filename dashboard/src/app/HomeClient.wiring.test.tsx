@@ -8,6 +8,8 @@ const routerPush = vi.fn();
 const routerReplace = vi.fn();
 const searchParamsMock = vi.fn();
 const projectsMock = vi.fn();
+const inboxMock = vi.fn();
+const authMock = vi.fn();
 const sessionsMock = vi.fn();
 const eventsMock = vi.fn();
 const refreshMock = vi.fn();
@@ -28,6 +30,10 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/hooks/useProjects", () => ({
   useProjects: () => projectsMock(),
+}));
+
+vi.mock("@/hooks/useAuth", () => ({
+  useAuth: () => authMock(),
 }));
 
 vi.mock("@/hooks/useSessions", () => ({
@@ -149,7 +155,7 @@ function seed(params: string) {
   searchParamsMock.mockReturnValue(new URLSearchParams(params));
   presenceMock.mockReturnValue({ members: [] });
   hydrateMock.mockResolvedValue({ sessionId: "ses-hydrated" });
-  projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+  projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
   sessionsMock.mockReturnValue({
     loading: false,
     error: null,
@@ -182,7 +188,7 @@ function seedRoom(params: string) {
   searchParamsMock.mockReturnValue(new URLSearchParams(params));
   presenceMock.mockReturnValue({ members: [] });
   hydrateMock.mockResolvedValue({ sessionId: "ses-hydrated" });
-  projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+  projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
   sessionsMock.mockReturnValue({
     loading: false,
     error: null,
@@ -229,6 +235,17 @@ function seedRoom(params: string) {
 afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
+  authMock.mockReturnValue({ session: { jwt: "jwt", email: "u@example.com", userId: "u-1" }, signOut: vi.fn() });
+});
+
+describe("HomeClient auth setup", () => {
+  it("skips inbox provisioning when signed out", async () => {
+    authMock.mockReturnValue({ session: null, signOut: vi.fn() });
+    seed("");
+    render(<HomeClient />);
+    await act(async () => {});
+    expect(inboxMock).not.toHaveBeenCalled();
+  });
 });
 
 describe("HomeClient inspector wiring", () => {
@@ -355,7 +372,7 @@ describe("HomeClient room wiring", () => {
   it("prefers the reply composer when a live run also awaits input", () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-8"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({
       sessions: [
         {
@@ -383,7 +400,7 @@ describe("HomeClient room wiring", () => {
   it("replies to legacy awaiting sessions without a next step", () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-6"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({
       sessions: [
         {
@@ -433,7 +450,7 @@ describe("HomeClient room wiring", () => {
   it("hydrates a deep-linked session missing from the list", async () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     hydrateMock.mockResolvedValue({ sessionId: "ses-9" });
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
@@ -450,7 +467,7 @@ describe("HomeClient room wiring", () => {
   it("does not hydrate while the list is still loading", () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: true, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
@@ -487,7 +504,7 @@ describe("HomeClient room wiring", () => {
   it("shows a sessions load error with retry", async () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: "boom", refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
@@ -499,7 +516,7 @@ describe("HomeClient room wiring", () => {
   it("resolves inspector context after deep-link hydration", async () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     const hydrated = { sessionId: "ses-9", correlationId: "cor-9", status: "running", version: 1, task: { member: "m", prompt: "p" } };
     hydrateMock.mockResolvedValue(hydrated);
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
@@ -519,7 +536,7 @@ describe("HomeClient room wiring", () => {
   it("stops the inspector loading state when the list reports an error", () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: "boom", refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
@@ -532,12 +549,12 @@ describe("HomeClient room wiring", () => {
   it("shows the gone banner and a start-over CTA when a shared 404 hydrates", async () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-dead"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     hydrateMock.mockRejectedValue(new (await import("@/lib/api")).ApiError(404, "gone"));
     render(<HomeClient />);
-    await vi.waitFor(() => expect(screen.getByText(/That room is gone/)).toBeDefined());
+    await vi.waitFor(() => expect(screen.getByText(/That room is no longer available/)).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
     expect(routerPush).toHaveBeenCalledWith("/");
   });
@@ -545,7 +562,7 @@ describe("HomeClient room wiring", () => {
   it("dismiss hides the sessions error banner until reload", async () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: "boom", refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
@@ -566,7 +583,7 @@ describe("HomeClient room wiring", () => {
   it("marks inspector context loading while the list loads", () => {
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-9"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: true, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
@@ -1018,12 +1035,12 @@ describe("HomeClient ui prefs", () => {
     window.localStorage.setItem("atlaslink:ui:last-session", JSON.stringify({ session: "ses-dead" }));
     searchParamsMock.mockReturnValue(new URLSearchParams("session=ses-dead"));
     presenceMock.mockReturnValue({ members: [] });
-    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: vi.fn() });
+    projectsMock.mockReturnValue({ projects: [], loading: false, error: null, addProject: vi.fn(), ensureInbox: inboxMock });
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     hydrateMock.mockRejectedValue(new (await import("@/lib/api")).ApiError(404, "gone"));
     render(<HomeClient />);
-    await vi.waitFor(() => expect(screen.getByText(/That room is gone/)).toBeDefined());
+    await vi.waitFor(() => expect(screen.getByText(/That room is no longer available/)).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
     expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBeNull();
     expect(routerPush).toHaveBeenCalledWith("/");

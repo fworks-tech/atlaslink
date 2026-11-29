@@ -16,7 +16,7 @@ this runbook covers EC2 + RDS + Vercel only.
 
 ```
 Browser ─▶ https://atlas.flabs.tech        (Vercel, Next.js + BFF /api/*)
-               │  injects ATLASLINK_API_TOKEN server-side
+               │  forwards the browser bearer or a short-lived SSE ticket
                ▼
            https://api.atlas.flabs.tech    (Caddy on EC2, Let's Encrypt)
                │
@@ -156,7 +156,8 @@ The stack is disposable; only RDS is not.
 3. Point `api.atlas` / `staging.atlas` at the new EIP.
 4. Run **Actions → Deploy AWS → Run workflow** (or push to `main`) and wait for
    the poll of both hosts to pass.
-5. Vercel needs no change unless `ATLASLINK_API_TOKEN` was rotated.
+5. Vercel needs no change unless `ATLASLINK_API_URL` changed. Rotating
+   `ATLASLINK_JWT_SECRET` invalidates dashboard sessions and requires sign-in.
 
 Expected cost of an unplanned rebuild: ~30–60 min of manual work plus backup
 restore time.
@@ -170,9 +171,8 @@ npx vercel --prod            # or redeploy the current commit
 ```
 
 Rollback only reaches deployments that already carry the current
-`ATLASLINK_API_URL` / `ATLASLINK_API_TOKEN` — both are Sensitive, so they cannot
-be read back. If a bad env value shipped, set it again and redeploy instead of
-rolling back.
+`ATLASLINK_API_URL`. If a bad env value shipped, set it again and redeploy
+instead of rolling back. The BFF no longer uses `ATLASLINK_API_TOKEN`.
 
 ## Monitoring & alerting
 
@@ -186,7 +186,7 @@ each deploy and when a user reports a 5xx.
 | `GET https://api.atlas.flabs.tech/health` | `ok:true`, `"providers"` >= 1 |
 | `GET https://api.atlas.flabs.tech/health/ready` | `OK` |
 | `GET https://atlas.flabs.tech/api/health` | `"providers"` >= 1 (via BFF) |
-| `GET https://atlas.flabs.tech/api/tasks` | `ok:true`, sessions list |
+| `GET https://atlas.flabs.tech/api/tasks` with a user bearer | `ok:true`, sessions list |
 | RDS FreeStorageSpace | > 2 GB |
 | EC2 status checks | 2/2 |
 
