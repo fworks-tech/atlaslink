@@ -20,6 +20,7 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   const [unreadBySession, setUnreadBySession] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const esRef = useRef<EventSource | null>(null);
+  const identityGeneration = useRef(0);
   // mirror for read-then-update without impure updaters (StrictMode-safe)
   const notificationsRef = useRef<Notification[]>([]);
   useEffect(() => {
@@ -35,23 +36,30 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   }, []);
 
   const refresh = useCallback(async () => {
+    const generation = identityGeneration.current;
     try {
-      applySnapshot(await getNotifications());
+      const res = await getNotifications();
+      if (generation === identityGeneration.current) applySnapshot(res);
     } catch (err) {
       // keep the last good bells, never blank
-      setError(err instanceof Error ? err.message : "failed to load notifications");
+      if (generation === identityGeneration.current) {
+        setError(err instanceof Error ? err.message : "failed to load notifications");
+      }
     }
   }, [applySnapshot]);
 
   useEffect(() => {
     if (!poll) return;
     let cancelled = false;
+    const generation = identityGeneration.current;
     void (async () => {
       try {
         const res = await getNotifications();
-        if (!cancelled) applySnapshot(res);
+        if (!cancelled && generation === identityGeneration.current) applySnapshot(res);
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : "failed to load notifications");
+        if (!cancelled && generation === identityGeneration.current) {
+          setError(err instanceof Error ? err.message : "failed to load notifications");
+        }
       }
     })();
     const timer = setInterval(() => {
@@ -71,6 +79,7 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   useEffect(() => {
     if (previousIdentity.current === identity) return;
     previousIdentity.current = identity;
+    identityGeneration.current += 1;
     notificationsRef.current = [];
     setNotifications([]);
     setUnreadCount(0);
