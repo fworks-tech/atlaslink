@@ -5,13 +5,17 @@ import * as workspace from './index'
 test('workspace module exposes only the safe surface', () => {
   assert.deepEqual(Object.keys(workspace).sort(), [
     'applySessionWrite',
+    'assertNoMetadataLinks',
     'commitAll',
     'diff',
     'ensureWorkspace',
+    'isReservedRepoPath',
     'isSafeRepoPath',
+    'isSecretShapedPath',
     'listAt',
     'logCommits',
     'readAt',
+    'resolveAllowedRepoPath',
     'withWorkspaceLock',
     'workspacePathFor',
     'workspaceRootFor',

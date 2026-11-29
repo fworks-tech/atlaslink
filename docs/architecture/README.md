@@ -5,7 +5,8 @@ then the per-layer notes in `src/bridge/`, `src/session/`, `src/daemon/`,
 `src/tasks/`; then the ADRs in [`docs/adr/`](../adr/) for each decision's
 rationale. Start with ADR-001 (NDJSON event log), ADR-004 (session aggregate
 durability), ADR-006 (Fastify + Postgres), ADR-008 (auth and tenancy),
-ADR-011 (federation decomposition), ADR-013 (AWS deployment target).
+ADR-011 (federation decomposition), ADR-013 (AWS deployment target), ADR-014
+(read-only agent tools and host-mediated writes).
 
 ## The 5-minute version
 
@@ -38,6 +39,10 @@ GET /events (SSE) ──► dashboard: live DAG + WebSocket room (HITL ask_human
 - **Humans are in the loop.** Agents pause on `ask_human`, park the session,
   and resume from your reply; the per-session WebSocket room lets several
   people watch and steer together (ADR-007).
+- **Agents are contained per session.** Project runs use their tenant/project
+  workspace; project-less runs use an isolated directory. Direct tools are
+  read/explain/ask only, and `atlaslink:write` is the sole model-driven write
+  path (ADR-014).
 - **The GraphQL surface federates over the same daemon.** Four subgraphs
   (`files`, `sessions`, `tasks`, `insights`) compose via `wgc` into one
   Cosmo router endpoint; subgraphs are bearer-gated (ADR-008) and the router

@@ -30,3 +30,8 @@ index.ts          pinned public surface — consumers import ONLY from here
   deliberate act, not an accident.
 - No destructive git operations are exposed; history is append + revert only.
 - Writes serialize per workspace; nested calls reenter instead of deadlocking.
+- `.agenthood/` is reserved for runtime state and ignored by git; model fences
+  cannot write runtime config, skill roots, git hooks, or git metadata controls.
+- Host initialization recursively rejects symlinked `.git`/`.agenthood` metadata,
+  removes executable git config, and applies the same reserved/credential staging
+  policy to the baseline commit and every later commit.

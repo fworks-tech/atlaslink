@@ -60,6 +60,33 @@ test('parseWorkspaceWrites skips unsafe paths and unclosed fences', () => {
   assert.deepEqual(parseWorkspaceWrites(output), [])
 })
 
+test('parseWorkspaceWrites rejects reserved control and metadata paths', () => {
+  const reserved = [
+    '.agenthood/config.json',
+    '.agents/skills/evil/SKILL.md',
+    '.claude/skills/evil/SKILL.md',
+    '.githooks/pre-commit',
+    'skills/evil/SKILL.md',
+    '.gitignore',
+    '.gitattributes',
+    '.gitmodules',
+  ]
+  const output = [...reserved.map((path) => `\`\`\`atlaslink:write path=${path}\nbad\n\`\`\``), '```atlaslink:write path=safe.md\nok\n```'].join('\n')
+  assert.deepEqual(parseWorkspaceWrites(output), [{ path: 'safe.md', content: 'ok' }])
+})
+
+test('parseWorkspaceWrites drops credential-shaped fences without losing valid writes', () => {
+  const output = [
+    '```atlaslink:write path=.env',
+    'SECRET=1',
+    '```',
+    '```atlaslink:write path=safe.md',
+    'ok',
+    '```',
+  ].join('\n')
+  assert.deepEqual(parseWorkspaceWrites(output), [{ path: 'safe.md', content: 'ok' }])
+})
+
 test('parseWorkspaceWrites returns an empty list without fences', () => {
   assert.deepEqual(parseWorkspaceWrites('plain prose\n```json\n{}\n```'), [])
   assert.deepEqual(parseWorkspaceWrites(''), [])

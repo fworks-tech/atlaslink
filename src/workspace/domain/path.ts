@@ -12,7 +12,7 @@ const SEGMENT = /^[A-Za-z0-9._@+-]+$/
  * a dot-segment (`.` / `..`) that could climb out of the workspace root
  */
 function safeSegment(value: string, label: string): string {
-  if (!SEGMENT.test(value) || value === '.' || value === '..') {
+  if (!SEGMENT.test(value) || value !== value.toLowerCase() || value === '.' || value === '..') {
     throw new Error(`unsafe workspace ${label}: ${JSON.stringify(value)}`)
   }
   return value

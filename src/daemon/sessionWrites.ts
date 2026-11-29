@@ -1,7 +1,9 @@
 import {
   applySessionWrite,
   commitAll,
+  isReservedRepoPath,
   isSafeRepoPath,
+  isSecretShapedPath,
   workspacePathFor,
 } from '../workspace'
 
@@ -51,7 +53,9 @@ export function parseWorkspaceWrites(output: string): WorkspaceWrite[] {
       j++
     }
     const closed = j < lines.length && lines[j] === closer
-    if (closed && isSafeRepoPath(path)) writes.push({ path, content: content.join('\n') })
+    if (closed && isSafeRepoPath(path) && !isReservedRepoPath(path) && !isSecretShapedPath(path)) {
+      writes.push({ path, content: content.join('\n') })
+    }
     i = closed ? j + 1 : i + 1
   }
   return writes

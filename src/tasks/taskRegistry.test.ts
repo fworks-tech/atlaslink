@@ -60,6 +60,16 @@ test('fail marks the session failed with the error', () => {
   assert.equal(failed.durationMs, 5)
 })
 
+test('failSetup finalizes a queued session when pre-run setup fails', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'the-reviewer', prompt: 'review', persisted: true })
+  const failed = registry.failSetup(session.id, { error: 'aggregate unavailable' })
+  assert.equal(failed.status, SessionStatus.FAILED)
+  assert.equal(failed.error, 'aggregate unavailable')
+  assert.equal(failed.startedAt, undefined)
+  assert.ok(failed.finishedAt)
+})
+
 test('get has and list reflect the stored sessions', () => {
   const registry = new TaskRegistry()
   const a = registry.create({ member: 'the-scribe', prompt: 'one' })
@@ -133,6 +143,45 @@ test('reprompt rewrites the prompt of a queued session only', () => {
   assert.equal(registry.reprompt(session.id, 'new mission').task.prompt, 'new mission')
   registry.start(session.id)
   assert.throws(() => registry.reprompt(session.id, 'too late'), /cannot reprompt session in status "running"/)
+})
+
+test('clearResume invalidates checkpoint recovery for a queued follow-up', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({
+    member: 'm',
+    prompt: 'original',
+    resume: { checkpointId: 'cor-original', reply: 'yes' },
+  })
+  registry.clearResume(session.id)
+  assert.equal(session.resume, undefined)
+  registry.start(session.id)
+  assert.throws(() => registry.clearResume(session.id), /cannot clear resume/)
+})
+
+test('queued prompt rollback requires the exact mutation token', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'm', prompt: 'original', resume: { checkpointId: 'cor-1', reply: 'yes' } })
+  registry.reprompt(session.id, 'first')
+  const first = registry.queuedPromptToken(session.id)!
+  registry.reprompt(session.id, 'second')
+  const second = registry.queuedPromptToken(session.id)!
+
+  assert.equal(registry.restoreQueuedState(session.id, { prompt: 'original', resume: { checkpointId: 'cor-1', reply: 'yes' } }, first), false)
+  assert.equal(session.task.prompt, 'second')
+  assert.equal(registry.restoreQueuedState(session.id, { prompt: 'first', resume: undefined }, second), true)
+  assert.equal(session.task.prompt, 'first')
+  assert.equal(session.resume, undefined)
+})
+
+test('dispatch boundary blocks queued mutation until the run starts', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'm', prompt: 'original', resume: { checkpointId: 'cor-1', reply: 'yes' } })
+  assert.equal(registry.beginDispatch(session.id), true)
+  assert.equal(registry.dispatchStarted(session.id), true)
+  assert.throws(() => registry.reprompt(session.id, 'too late'), /cannot reprompt/)
+  assert.throws(() => registry.clearResume(session.id), /cannot clear resume/)
+  registry.start(session.id)
+  assert.equal(registry.dispatchStarted(session.id), false)
 })
 
 test('abort fires the attached controller of a live run, false otherwise', () => {

@@ -24,6 +24,8 @@ export function msg(error: unknown): string {
 export class TaskRegistry {
   #sessions = new Map<string, Session>()
   #abortControllers = new Map<string, AbortController>()
+  #queuedPromptTokens = new Map<string, symbol>()
+  #dispatching = new Set<string>()
 
   static #assert(status: SessionStatusType, step: string): void {
     if (status !== SessionStatus.QUEUED) {
@@ -36,6 +38,7 @@ export class TaskRegistry {
     prompt: string
     provider?: string
     tenantId?: string
+    persisted?: boolean
     id?: string
     correlationId?: string
     resume?: { checkpointId: string; reply: string }
@@ -52,6 +55,7 @@ export class TaskRegistry {
       status: SessionStatus.QUEUED,
       task: { member: params.member, prompt: params.prompt, ...(params.provider ? { provider: params.provider } : {}) },
       ...(params.tenantId !== undefined ? { tenantId: params.tenantId } : {}),
+      persisted: params.persisted === true,
       createdAt: new Date().toISOString(),
       startedAt: undefined,
       finishedAt: undefined,
@@ -81,6 +85,7 @@ export class TaskRegistry {
     if (!session) throw new Error(`unknown session "${id}"`)
     TaskRegistry.#assert(session.status, 'start')
     session.status = SessionStatus.RUNNING
+    this.#dispatching.delete(id)
     session.startedAt = new Date().toISOString()
     return session
   }
@@ -123,8 +128,20 @@ export class TaskRegistry {
       throw new Error(`cannot cancel session in status "${session.status}"`)
     }
     session.status = SessionStatus.CANCELLED
+    this.#dispatching.delete(id)
     session.finishedAt = new Date().toISOString()
     return session
+  }
+
+  beginDispatch(id: string): boolean {
+    const session = this.#sessions.get(id)
+    if (!session || session.status !== SessionStatus.QUEUED) return false
+    this.#dispatching.add(id)
+    return true
+  }
+
+  dispatchStarted(id: string): boolean {
+    return this.#dispatching.has(id)
   }
 
   /**
@@ -136,10 +153,40 @@ export class TaskRegistry {
   reprompt(id: string, prompt: string): Session {
     const session = this.#sessions.get(id)
     if (!session) throw new Error(`unknown session "${id}"`)
-    if (session.status !== SessionStatus.QUEUED) {
+    if (session.status !== SessionStatus.QUEUED || this.#dispatching.has(id)) {
       throw new Error(`cannot reprompt session in status "${session.status}"`)
     }
     session.task.prompt = prompt
+    this.#queuedPromptTokens.set(id, Symbol())
+    return session
+  }
+
+  queuedPromptToken(id: string): symbol | undefined {
+    return this.#queuedPromptTokens.get(id)
+  }
+
+  restoreQueuedState(
+    id: string,
+    state: { prompt: string; resume?: { checkpointId: string; reply: string } },
+    token: symbol
+  ): boolean {
+    const session = this.#sessions.get(id)
+    if (!session) throw new Error(`unknown session "${id}"`)
+    if (session.status !== SessionStatus.QUEUED || this.#queuedPromptTokens.get(id) !== token) return false
+    session.task.prompt = state.prompt
+    if (state.resume === undefined) delete session.resume
+    else session.resume = state.resume
+    this.#queuedPromptTokens.set(id, Symbol())
+    return true
+  }
+
+  clearResume(id: string): Session {
+    const session = this.#sessions.get(id)
+    if (!session) throw new Error(`unknown session "${id}"`)
+    if (session.status !== SessionStatus.QUEUED || this.#dispatching.has(id)) {
+      throw new Error(`cannot clear resume session in status "${session.status}"`)
+    }
+    delete session.resume
     return session
   }
 
@@ -181,6 +228,17 @@ export class TaskRegistry {
     return session
   }
 
+  failSetup(id: string, { error }: { error: string }): Session {
+    const session = this.#sessions.get(id)
+    if (!session) throw new Error(`unknown session "${id}"`)
+    TaskRegistry.#assert(session.status, 'fail setup for')
+    session.status = SessionStatus.FAILED
+    this.#dispatching.delete(id)
+    session.error = error
+    session.finishedAt = new Date().toISOString()
+    return session
+  }
+
   fail(id: string, { error, durationMs }: { error: string; durationMs?: number }): Session {
     const session = this.#sessions.get(id)
     if (!session) throw new Error(`unknown session "${id}"`)
@@ -202,6 +260,8 @@ export interface Session {
   task: { member: string; prompt: string; provider?: string }
   /** Tenant the session was created in; stamped on bridge envelopes. */
   tenantId?: string
+  /** True when a durable aggregate must exist before execution. */
+  persisted: boolean
   createdAt: string
   startedAt: string | undefined
   finishedAt: string | undefined

@@ -14,6 +14,58 @@ export function checkpointIdFor(correlationId: string): string {
   return RunCheckpoint.generateId(correlationId)
 }
 
+export const SANDBOX_POLICY = 'read-only-v1'
+
+type SandboxedCheckpoint = CheckpointData & { atlaslinkSandbox?: string }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value))
+}
+
+function isUsage(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  return ['promptTokens', 'completionTokens', 'totalTokens'].every((key) => {
+    const amount = value[key]
+    return typeof amount === 'number' && Number.isFinite(amount) && amount >= 0
+  })
+}
+
+function isMessage(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.content !== 'string') return false
+  if (typeof value.role !== 'string' || !['system', 'user', 'assistant', 'tool'].includes(value.role)) return false
+  if (value.toolCallId !== undefined && typeof value.toolCallId !== 'string') return false
+  if (value.toolCalls !== undefined) {
+    return Array.isArray(value.toolCalls) && value.toolCalls.every((call) =>
+      isRecord(call) && typeof call.id === 'string' && typeof call.name === 'string' && Object.hasOwn(call, 'args')
+    )
+  }
+  return true
+}
+
+function isCheckpoint(value: unknown, expectedId?: string): value is SandboxedCheckpoint {
+  if (!isRecord(value) || value.atlaslinkSandbox !== SANDBOX_POLICY) return false
+  if (typeof value.id !== 'string' || !value.id || (expectedId !== undefined && value.id !== expectedId)) return false
+  if (typeof value.member !== 'string' || !value.member || typeof value.task !== 'string') return false
+  if (typeof value.step !== 'number' || !Number.isInteger(value.step) || value.step < 0) return false
+  if (!Array.isArray(value.messages) || !value.messages.every(isMessage)) return false
+  if (!isUsage(value.usage) || typeof value.model !== 'string') return false
+  if (!Array.isArray(value.activatedSkills) || !value.activatedSkills.every((skill) => typeof skill === 'string')) return false
+  if (typeof value.status !== 'string' || !['running', 'completed', 'failed', 'interrupted'].includes(value.status)) return false
+  return isTimestamp(value.createdAt) && isTimestamp(value.updatedAt)
+}
+
+export function isCompatibleCheckpoint(data: string, expectedId?: string): boolean {
+  try {
+    return isCheckpoint(JSON.parse(data), expectedId)
+  } catch {
+    return false
+  }
+}
+
 /**
  * The CheckpointStore the daemon injects into the agenthood runner. The
  * runner's surface is synchronous, so this keeps a live in-memory mirror of
@@ -36,7 +88,10 @@ export class AtlasCheckpointStore implements CheckpointStore {
   }
 
   save(data: CheckpointData): void {
-    this.#live.set(data.id, data)
+    const sandboxed = data as SandboxedCheckpoint
+    sandboxed.atlaslinkSandbox = SANDBOX_POLICY
+    sandboxed.activatedSkills = []
+    this.#live.set(data.id, sandboxed)
   }
 
   updateStatus(id: string, status: CheckpointData['status']): void {
@@ -59,10 +114,24 @@ export class AtlasCheckpointStore implements CheckpointStore {
 
   async hydrate(id: string): Promise<boolean> {
     if (this.#live.has(id)) return true
-    const row = await this.backend.loadCheckpoint(id)
-    if (!row) return false
-    this.#live.set(id, JSON.parse(row.data) as CheckpointData)
+    const row = await this.backend.loadCheckpoint(id).catch(() => null)
+    if (!row || !isCompatibleCheckpoint(row.data, id)) return false
+    const hydrated = JSON.parse(row.data) as SandboxedCheckpoint
+    hydrated.activatedSkills = []
+    this.#live.set(id, hydrated)
     return true
+  }
+
+  async hydrateForResume(id: string): Promise<boolean> {
+    if (!(await this.hydrate(id))) return false
+    this.channel.forget(id)
+    try {
+      await this.backend.deleteCheckpoint(id)
+      return true
+    } catch {
+      this.#live.delete(id)
+      return false
+    }
   }
 
   async drop(id: string): Promise<void> {

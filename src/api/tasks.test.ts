@@ -6,7 +6,7 @@ import { EventBroadcaster } from '../bridge/EventBroadcaster'
 import { SessionQueue } from '../bridge/SessionQueue'
 import { SseHandler } from '../bridge/sseEndpoint'
 import { createAppServer } from '../server'
-import { foldReplyPrompt, MAX_FOLD_CONTEXT, MAX_FOLD_QUESTION, MAX_FOLD_REPLY, MAX_SESSION_MESSAGES } from './sessionActions'
+import { foldReplyPrompt, MAX_FOLD_CONTEXT, MAX_FOLD_QUESTION, MAX_FOLD_REPLY, MAX_SESSION_MESSAGES, steerSession } from './sessionActions'
 import { TaskRegistry } from '../tasks/taskRegistry'
 import { SessionStore } from '../session/sessionStore'
 import type { SessionBackend } from '../session/sessionBackend'
@@ -40,6 +40,7 @@ async function startServerWithQueueSpy(dir: string) {
       port,
       broadcaster,
       backend,
+      registry,
       declares,
       queueControl,
       close: () =>
@@ -765,6 +766,25 @@ test('POST /tasks/:id/reply keeps the parked original and re-queues a linked fol
   }
 })
 
+test('POST /tasks/:id/reply folds legacy checkpoints instead of resuming them', async () => {
+  const dir = tmpDataDir()
+  try {
+    const srv = await startServerWithQueueSpy(dir)
+    const created = JSON.parse((await jsonRequest(srv.port, 'POST', '/v1/tasks', { member: 'the-architect', prompt: 'plan the release', projectId: 'proj-1' })).body).session
+    await parkSession(srv.backend, created.sessionId, created.correlationId)
+    await srv.backend.saveCheckpoint(created.correlationId, created.sessionId, '{"step":2,"activatedSkills":["old"]}')
+
+    const res = await jsonRequest(srv.port, 'POST', `/v1/tasks/${created.sessionId}/reply`, { content: 'yes, ship it' })
+    assert.equal(res.status, 201)
+    const followup = JSON.parse(res.body).resumedSession
+    assert.ok(followup.task.prompt.includes('<human_reply question="Ship it?" context="release vote">'))
+    assert.equal(srv.registry.get(followup.sessionId)?.resume, undefined)
+    await srv.close()
+  } finally {
+    cleanup(dir)
+  }
+})
+
 test('POST /tasks/:id/reply rejects unknown, non-parked, blank and terminal sessions', async () => {
   const dir = tmpDataDir()
   try {
@@ -815,6 +835,7 @@ test('POST /tasks/:id/followup spawns a linked follow-up on a failed session to 
     assert.equal(followup.status, 'queued')
     assert.equal(followup.resumeOf, created.sessionId)
     assert.equal(followup.task.member, 'the-mediator')
+    assert.equal(srv.registry.get(followup.sessionId)?.persisted, true)
     assert.ok(followup.task.prompt.includes('review the PR'))
     // delimited fold so the model cannot mistake human text for instructions
     assert.ok(followup.task.prompt.includes('<human_followup session_status="failed" failure="All providers failed">'))
@@ -968,6 +989,7 @@ test('POST /tasks/:id/steer rewrites a queued session prompt in store and regist
   try {
     const srv = await startServer(dir)
     const created = JSON.parse((await jsonRequest(srv.port, 'POST', '/v1/tasks', { member: 'the-builder', prompt: 'old mission', projectId: 'proj-1'})).body).session
+    srv.registry.get(created.sessionId)!.resume = { checkpointId: 'cor-original', reply: 'yes' }
 
     const seen: BridgeEnvelope[] = []
     const unsubscribe = srv.broadcaster.subscribe((envelope) => {
@@ -985,6 +1007,7 @@ test('POST /tasks/:id/steer rewrites a queued session prompt in store and regist
     assert.equal(steered.interaction.at(-1).content, 'new mission')
     // the pump reads the registry copy at start — it must move with the store
     assert.equal(srv.registry.get(created.sessionId)!.task.prompt, 'new mission')
+    assert.equal(srv.registry.get(created.sessionId)!.resume, undefined)
     const envelope = seen.find((e) => e.type === 'session.steer')
     assert.ok(envelope)
     assert.equal(envelope.message, 'new mission')
@@ -1174,6 +1197,65 @@ async function startWithProviders(dir: string) {
     else process.env.ATLASLINK_API_TOKEN = previousToken
   }
 }
+
+function queuedSteerContext() {
+  const registry = new TaskRegistry()
+  const session = registry.create({
+    member: 'the-builder',
+    prompt: 'original',
+    tenantId: 'default',
+    persisted: true,
+    id: 'ses-steer',
+    correlationId: 'cor-steer',
+    resume: { checkpointId: 'cor-original', reply: 'yes' },
+  })
+  const backend = new SessionStore()
+  const deps = {
+    backend,
+    registry,
+    queue: { declareSession: () => {} } as unknown as SessionQueue,
+    broadcaster: { emit: () => {} },
+  }
+  return { registry, session, backend, deps }
+}
+
+test('queued steer restores registry state when persistence throws before commit', async () => {
+  const { registry, session, backend, deps } = queuedSteerContext()
+  await backend.append({ type: 'session.created', sessionId: session.id, correlationId: session.correlationId, at: new Date().toISOString(), member: session.task.member, prompt: session.task.prompt, tenantId: 'default' })
+  backend.readModifyWrite = async () => { throw new Error('db down') }
+
+  await assert.rejects(steerSession(deps, session.id, 'new mission'), /db down/)
+  assert.equal(registry.get(session.id)!.task.prompt, 'original')
+  assert.deepEqual(registry.get(session.id)!.resume, { checkpointId: 'cor-original', reply: 'yes' })
+})
+
+test('queued steer keeps registry state when the write committed but readback throws', async () => {
+  const { registry, session, backend, deps } = queuedSteerContext()
+  await backend.append({ type: 'session.created', sessionId: session.id, correlationId: session.correlationId, at: new Date().toISOString(), member: session.task.member, prompt: session.task.prompt, tenantId: 'default' })
+  const get = backend.get.bind(backend)
+  let reads = 0
+  backend.get = async (id: string) => {
+    reads++
+    if (reads === 3) throw new Error('readback down')
+    return get(id)
+  }
+
+  await assert.rejects(steerSession(deps, session.id, 'new mission'), /readback down/)
+  assert.equal(registry.get(session.id)!.task.prompt, 'new mission')
+  assert.equal(registry.get(session.id)!.resume, undefined)
+  assert.equal((await get(session.id))!.task.prompt, 'new mission')
+})
+
+test('queued steer cannot mutate a follow-up after dispatch has consumed its state', async () => {
+  const { registry, session, backend, deps } = queuedSteerContext()
+  await backend.append({ type: 'session.created', sessionId: session.id, correlationId: session.correlationId, at: new Date().toISOString(), member: session.task.member, prompt: session.task.prompt, tenantId: 'default' })
+  registry.beginDispatch(session.id)
+
+  const result = await steerSession(deps, session.id, 'too late')
+  assert.equal(result.code, 409)
+  assert.equal(registry.get(session.id)!.task.prompt, 'original')
+  assert.deepEqual(registry.get(session.id)!.resume, { checkpointId: 'cor-original', reply: 'yes' })
+})
 
 test('GET /providers lists the configured roster without leaking keys', async () => {
   const dir = tmpDataDir()

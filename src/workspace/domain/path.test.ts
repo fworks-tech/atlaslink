@@ -13,6 +13,11 @@ test('workspacePathFor isolates tenants sharing a project id', () => {
   assert.notEqual(workspacePathFor('/w', 'tenant-a', 'proj-1'), workspacePathFor('/w', 'tenant-b', 'proj-1'))
 })
 
+test('workspacePathFor rejects case-distinct ids on case-insensitive filesystems', () => {
+  assert.throws(() => workspacePathFor('/w', 'Tenant', 'proj-1'), /unsafe workspace tenant/)
+  assert.throws(() => workspacePathFor('/w', 'default', 'Proj-1'), /unsafe workspace project/)
+})
+
 test('workspacePathFor rejects ids that could escape the root', () => {
   const bad = ['..', '.', '', 'a/b', 'a\\b', 'a/../b', 'seg ment']
   for (const value of bad) {
