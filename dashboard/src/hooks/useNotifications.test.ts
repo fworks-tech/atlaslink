@@ -258,4 +258,20 @@ describe("useNotifications stream robustness", () => {
     expect(result.current.unreadBySession).toEqual({});
     expect(result.current.error).toBeNull();
   });
+
+  it("loads the first snapshot when polling and identity start together", async () => {
+    authMock.session = null;
+    const { result, rerender } = renderHook(({ poll }) => useNotifications({ poll }), {
+      initialProps: { poll: false },
+    });
+    expect(apiMock.getNotifications).not.toHaveBeenCalled();
+
+    authMock.session = { jwt: "new-jwt", email: "new@e.com", userId: "u-3" };
+    rerender({ poll: true });
+
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    expect(result.current.notifications).toHaveLength(1);
+    expect(result.current.unreadBySession).toEqual({ "ses-a": 1 });
+    expect(result.current.error).toBeNull();
+  });
 });
