@@ -48,6 +48,19 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
     }
   }, [applySnapshot]);
 
+  const identity = loadAuth()?.jwt ?? null;
+  const previousIdentity = useRef(identity);
+  useEffect(() => {
+    if (previousIdentity.current === identity) return;
+    previousIdentity.current = identity;
+    identityGeneration.current += 1;
+    notificationsRef.current = [];
+    setNotifications([]);
+    setUnreadCount(0);
+    setUnreadBySession({});
+    setError(null);
+  }, [identity]);
+
   useEffect(() => {
     if (!poll) return;
     let cancelled = false;
@@ -74,18 +87,6 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   // live bells: prepend + bump counts without a REST round-trip.
   // The stream follows the signed-in identity: sign-out closes it, sign-in
   // reconnects, and anonymous visitors never open a doomed 401 stream.
-  const identity = loadAuth()?.jwt ?? null;
-  const previousIdentity = useRef(identity);
-  useEffect(() => {
-    if (previousIdentity.current === identity) return;
-    previousIdentity.current = identity;
-    identityGeneration.current += 1;
-    notificationsRef.current = [];
-    setNotifications([]);
-    setUnreadCount(0);
-    setUnreadBySession({});
-    setError(null);
-  }, [identity]);
   useEffect(() => {
     if (!poll || !identity) return;
     let cancelled = false;
