@@ -1246,6 +1246,17 @@ test('queued steer keeps registry state when the write committed but readback th
   assert.equal((await get(session.id))!.task.prompt, 'new mission')
 })
 
+test('queued steer cannot mutate a follow-up after dispatch has consumed its state', async () => {
+  const { registry, session, backend, deps } = queuedSteerContext()
+  await backend.append({ type: 'session.created', sessionId: session.id, correlationId: session.correlationId, at: new Date().toISOString(), member: session.task.member, prompt: session.task.prompt, tenantId: 'default' })
+  registry.beginDispatch(session.id)
+
+  const result = await steerSession(deps, session.id, 'too late')
+  assert.equal(result.code, 409)
+  assert.equal(registry.get(session.id)!.task.prompt, 'original')
+  assert.deepEqual(registry.get(session.id)!.resume, { checkpointId: 'cor-original', reply: 'yes' })
+})
+
 test('GET /providers lists the configured roster without leaking keys', async () => {
   const dir = tmpDataDir()
   try {

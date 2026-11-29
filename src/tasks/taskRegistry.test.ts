@@ -173,6 +173,17 @@ test('queued prompt rollback requires the exact mutation token', () => {
   assert.equal(session.resume, undefined)
 })
 
+test('dispatch boundary blocks queued mutation until the run starts', () => {
+  const registry = new TaskRegistry()
+  const session = registry.create({ member: 'm', prompt: 'original', resume: { checkpointId: 'cor-1', reply: 'yes' } })
+  assert.equal(registry.beginDispatch(session.id), true)
+  assert.equal(registry.dispatchStarted(session.id), true)
+  assert.throws(() => registry.reprompt(session.id, 'too late'), /cannot reprompt/)
+  assert.throws(() => registry.clearResume(session.id), /cannot clear resume/)
+  registry.start(session.id)
+  assert.equal(registry.dispatchStarted(session.id), false)
+})
+
 test('abort fires the attached controller of a live run, false otherwise', () => {
   const registry = new TaskRegistry()
   const session = registry.create({ member: 'm', prompt: 'p' })

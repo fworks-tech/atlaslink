@@ -34,7 +34,7 @@ export type ActionResult = ActionOk | ActionError
 const TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled'] as const
 const queuedSteerTails = new Map<string, Promise<void>>()
 
-async function withQueuedSteerLock<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
+export async function withQueuedSteerLock<T>(sessionId: string, action: () => Promise<T>): Promise<T> {
   const previous = queuedSteerTails.get(sessionId) ?? Promise.resolve()
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })

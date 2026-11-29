@@ -28,7 +28,7 @@ import type { Session as AggregateSession, SessionDelta, AskHumanQuestion } from
 import type { BridgeEnvelope } from './bridge/EventLogStore'
 import { mirrorSessionDelta } from './session/mirror'
 import { registerTaskRoutes } from './api/tasks'
-import { foldReplyPrompt } from './api/sessionActions'
+import { foldReplyPrompt, withQueuedSteerLock } from './api/sessionActions'
 import { registerCostRoutes } from './api/cost'
 import { registerProjectRoutes } from './api/projects'
 import { registerAgentRoutes } from './api/agents'
@@ -457,6 +457,8 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
         let memberMirror = Promise.resolve()
         const costBackend = runBackend
         const costFallbackDay = seed?.createdAt
+        const dispatching = await withQueuedSteerLock(sessionId, async () => registry.beginDispatch(sessionId))
+        if (!dispatching) return
         let resume: typeof session.resume
         try {
           const requestedResume = session.resume

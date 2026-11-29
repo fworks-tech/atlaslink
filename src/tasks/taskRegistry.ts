@@ -25,6 +25,7 @@ export class TaskRegistry {
   #sessions = new Map<string, Session>()
   #abortControllers = new Map<string, AbortController>()
   #queuedPromptTokens = new Map<string, symbol>()
+  #dispatching = new Set<string>()
 
   static #assert(status: SessionStatusType, step: string): void {
     if (status !== SessionStatus.QUEUED) {
@@ -84,6 +85,7 @@ export class TaskRegistry {
     if (!session) throw new Error(`unknown session "${id}"`)
     TaskRegistry.#assert(session.status, 'start')
     session.status = SessionStatus.RUNNING
+    this.#dispatching.delete(id)
     session.startedAt = new Date().toISOString()
     return session
   }
@@ -126,8 +128,20 @@ export class TaskRegistry {
       throw new Error(`cannot cancel session in status "${session.status}"`)
     }
     session.status = SessionStatus.CANCELLED
+    this.#dispatching.delete(id)
     session.finishedAt = new Date().toISOString()
     return session
+  }
+
+  beginDispatch(id: string): boolean {
+    const session = this.#sessions.get(id)
+    if (!session || session.status !== SessionStatus.QUEUED) return false
+    this.#dispatching.add(id)
+    return true
+  }
+
+  dispatchStarted(id: string): boolean {
+    return this.#dispatching.has(id)
   }
 
   /**
@@ -139,7 +153,7 @@ export class TaskRegistry {
   reprompt(id: string, prompt: string): Session {
     const session = this.#sessions.get(id)
     if (!session) throw new Error(`unknown session "${id}"`)
-    if (session.status !== SessionStatus.QUEUED) {
+    if (session.status !== SessionStatus.QUEUED || this.#dispatching.has(id)) {
       throw new Error(`cannot reprompt session in status "${session.status}"`)
     }
     session.task.prompt = prompt
@@ -169,7 +183,7 @@ export class TaskRegistry {
   clearResume(id: string): Session {
     const session = this.#sessions.get(id)
     if (!session) throw new Error(`unknown session "${id}"`)
-    if (session.status !== SessionStatus.QUEUED) {
+    if (session.status !== SessionStatus.QUEUED || this.#dispatching.has(id)) {
       throw new Error(`cannot clear resume session in status "${session.status}"`)
     }
     delete session.resume
@@ -219,6 +233,7 @@ export class TaskRegistry {
     if (!session) throw new Error(`unknown session "${id}"`)
     TaskRegistry.#assert(session.status, 'fail setup for')
     session.status = SessionStatus.FAILED
+    this.#dispatching.delete(id)
     session.error = error
     session.finishedAt = new Date().toISOString()
     return session
