@@ -120,14 +120,29 @@ describe("useNotifications stream robustness", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, ticket: "tkt.jwt.sig", expiresAt: new Date().toISOString() })));
     authMock.session = { jwt: "test-jwt", email: "t@e.com", userId: "u-1" };
-    apiMock.getNotifications.mockResolvedValue({
-      ok: true,
-      notifications: NOTIFS,
-      total: 1,
-      unreadCount: 1,
-      unreadBySession: { "ses-a": 1 },
-      limit: 50,
-      offset: 0,
+    // identity-sensitive snapshot: tenant B never sees tenant A's bells,
+    // so an immediate refetch after a switch resolves to B's own (empty) data
+    apiMock.getNotifications.mockImplementation(async () => {
+      if (authMock.session?.userId === "u-2") {
+        return {
+          ok: true,
+          notifications: [],
+          total: 0,
+          unreadCount: 0,
+          unreadBySession: {},
+          limit: 50,
+          offset: 0,
+        };
+      }
+      return {
+        ok: true,
+        notifications: NOTIFS,
+        total: 1,
+        unreadCount: 1,
+        unreadBySession: { "ses-a": 1 },
+        limit: 50,
+        offset: 0,
+      };
     });
   });
 
@@ -256,6 +271,22 @@ describe("useNotifications stream robustness", () => {
     expect(result.current.notifications).toHaveLength(0);
     expect(result.current.unreadCount).toBe(0);
     expect(result.current.unreadBySession).toEqual({});
+    expect(result.current.error).toBeNull();
+  });
+
+  it("refetches immediately when the identity changes", async () => {
+    const { result, rerender } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    const calls = apiMock.getNotifications.mock.calls.length;
+
+    authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
+    rerender();
+
+    // the tenant switch itself triggers a fetch — no 15s wait for B's snapshot
+    await waitFor(() => expect(apiMock.getNotifications.mock.calls.length).toBeGreaterThan(calls));
+    await waitFor(() => expect(result.current.unreadCount).toBe(0));
+    expect(result.current.notifications).toHaveLength(0);
+    expect(result.current.notifications.find((n) => n.id === "n-1")).toBeUndefined();
     expect(result.current.error).toBeNull();
   });
 
