@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BridgeEvent } from "@/lib/types";
 import { loadAuth, subscribeAuth } from "@/lib/auth";
+import { fetchStreamTicket } from "@/lib/api";
 
 export type ConnectionState = "connecting" | "connected" | "disconnected";
 
@@ -149,6 +150,14 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
         };
       };
 
+      const scheduleReconnect = (): void => {
+        if (cancelled) return;
+        setConnection("disconnected");
+        const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempt.current, RECONNECT_MAX_MS);
+        attempt.current += 1;
+        timer.current = setTimeout(connect, delay);
+      };
+
       // EventSource cannot attach the browser JWT. Every stream therefore uses
       // a short-lived ticket, direct to the API host when configured or through
       // the same-origin BFF. A failed ticket request must not fall back to an
@@ -158,28 +167,19 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
         return;
       }
       const directBase = process.env.NEXT_PUBLIC_ATLASLINK_API_URL?.replace(/\/$/, "");
-      void fetch("/api/auth/stream-ticket", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${identity}` },
-      })
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`ticket ${res.status}`))))
-        .then((body: unknown) => {
+      void (async () => {
+        try {
+          const ticket = await fetchStreamTicket(identity);
           if (cancelled) return;
-          const ticket = (body as { ticket?: unknown }).ticket;
-          if (typeof ticket !== "string" || ticket.length === 0) throw new Error("no ticket");
           const query = savedId
             ? `ticket=${encodeURIComponent(ticket)}&lastEventId=${encodeURIComponent(savedId)}`
             : `ticket=${encodeURIComponent(ticket)}`;
           const base = directBase ? `${directBase}/v1/events` : "/api/events";
           openStream(`${base}?${query}`);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setConnection("disconnected");
-          const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempt.current, RECONNECT_MAX_MS);
-          attempt.current += 1;
-          timer.current = setTimeout(connect, delay);
-        });
+        } catch {
+          scheduleReconnect();
+        }
+      })();
     };
 
     connect();
