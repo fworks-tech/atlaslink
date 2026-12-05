@@ -82,8 +82,23 @@ export async function fetchJSON<T>(
   }
 }
 
-export function getTasks(limit = 50, offset = 0, projectId?: string, status?: Session["status"]): Promise<TaskListResponse> {
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+/**
+ * Short-lived ticket for SSE streams (EventSource cannot send the auth
+ * header). Shared by the event and notification hooks so ticket rules
+ * change in one place.
+ */
+export async function fetchStreamTicket(jwt: string): Promise<string> {
+  const res = await fetch("/api/auth/stream-ticket", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${jwt}` },
+  });
+  if (!res.ok) throw new Error(`ticket ${res.status}`);
+  const body = (await res.json()) as { ticket?: unknown };
+  if (typeof body.ticket !== "string" || body.ticket.length === 0) throw new Error("no ticket");
+  return body.ticket;
+}
+
+export function getTasks(limit = 50, offset = 0, projectId?: string, status?: Session["status"]): Promise<TaskListResponse> {  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (projectId) params.set("projectId", projectId);
   if (status) params.set("status", status);
   return fetchJSON<TaskListResponse>(`/tasks?${params.toString()}`);
