@@ -82,7 +82,7 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [poll, refresh, applySnapshot]);
+  }, [poll, identity, refresh, applySnapshot]);
 
   // live bells: prepend + bump counts without a REST round-trip.
   // The stream follows the signed-in identity: sign-out closes it, sign-in
