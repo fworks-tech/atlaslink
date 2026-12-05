@@ -6,6 +6,12 @@ const NOTIFS = [
   { id: "n-1", userId: "u-1", sessionId: "ses-a", kind: "mention", excerpt: "hey", readAt: null, createdAt: "2026-11-14T10:00:00Z" },
 ];
 
+// tenant B reuses the same bell id — a leaked receipt or snapshot from tenant
+// A must never touch it, so the id alone cannot prove which tenant data won
+const U2_NOTIFS = [
+  { id: "n-1", userId: "u-2", sessionId: "ses-z", kind: "mention", excerpt: "bell", readAt: null, createdAt: "2026-11-14T10:00:00Z" },
+];
+
 const apiMock = vi.hoisted(() => ({
   getNotifications: vi.fn(),
   markNotificationRead: vi.fn(),
@@ -14,15 +20,36 @@ const apiMock = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({
   getNotifications: apiMock.getNotifications,
   markNotificationRead: apiMock.markNotificationRead,
+  // same contract as the real helper: ticket from the stubbed global fetch
+  fetchStreamTicket: async () => {
+    const res = await fetch("/api/auth/stream-ticket", { method: "POST" });
+    if (!res.ok) throw new Error(`ticket ${res.status}`);
+    const body = (await res.json()) as { ticket?: unknown };
+    if (typeof body.ticket !== "string" || body.ticket.length === 0) throw new Error("no ticket");
+    return body.ticket;
+  },
 }));
 
 const authMock = vi.hoisted(() => ({
   session: null as null | { jwt: string; email: string; userId: string },
+  listeners: new Set<() => void>(),
 }));
 
 vi.mock("@/lib/auth", () => ({
   loadAuth: () => authMock.session,
+  subscribeAuth: (fn: () => void) => {
+    authMock.listeners.add(fn);
+    return () => {
+      authMock.listeners.delete(fn);
+    };
+  },
 }));
+
+// the hook learns about sign-in changes through subscribeAuth, so tests that
+// swap the session must deliver the event like the real auth store does
+function notifyAuth(): void {
+  for (const fn of authMock.listeners) fn();
+}
 
 type Listener = (msg: { data: string }) => void;
 
@@ -61,6 +88,7 @@ class FakeEventSource {
 describe("useNotifications", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authMock.listeners.clear();
     authMock.session = { jwt: "test-jwt", email: "t@e.com", userId: "u-1" };
     FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);
@@ -116,20 +144,22 @@ describe("useNotifications", () => {
 describe("useNotifications stream robustness", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authMock.listeners.clear();
     FakeEventSource.instances = [];
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, ticket: "tkt.jwt.sig", expiresAt: new Date().toISOString() })));
     authMock.session = { jwt: "test-jwt", email: "t@e.com", userId: "u-1" };
-    // identity-sensitive snapshot: tenant B never sees tenant A's bells,
-    // so an immediate refetch after a switch resolves to B's own (empty) data
+    // identity-sensitive snapshot: tenant B's fetch resolves to B's own
+    // (same-id) bells, so a leaked snapshot or receipt from tenant A is
+    // visible instead of hiding behind an empty list
     apiMock.getNotifications.mockImplementation(async () => {
       if (authMock.session?.userId === "u-2") {
         return {
           ok: true,
-          notifications: [],
-          total: 0,
-          unreadCount: 0,
-          unreadBySession: {},
+          notifications: U2_NOTIFS,
+          total: 1,
+          unreadCount: 1,
+          unreadBySession: { "ses-z": 1 },
           limit: 50,
           offset: 0,
         };
@@ -201,11 +231,17 @@ describe("useNotifications stream robustness", () => {
     const first = FakeEventSource.instances[0];
     authMock.session = null;
     rerender();
+    act(() => {
+      notifyAuth();
+    });
     expect(first.closed).toBe(true);
     expect(result.current.notifications).toHaveLength(0);
     expect(result.current.unreadCount).toBe(0);
     authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
     rerender();
+    act(() => {
+      notifyAuth();
+    });
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
     expect(FakeEventSource.instances[1].closed).toBe(false);
     unmount();
@@ -218,6 +254,9 @@ describe("useNotifications stream robustness", () => {
 
     authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
     rerender();
+    act(() => {
+      notifyAuth();
+    });
     await act(async () => {
       pending.resolve({
         ok: true,
@@ -231,9 +270,11 @@ describe("useNotifications stream robustness", () => {
       await pending.promise;
     });
 
-    expect(result.current.notifications).toHaveLength(0);
-    expect(result.current.unreadCount).toBe(0);
-    expect(result.current.unreadBySession).toEqual({});
+    expect(result.current.notifications).toHaveLength(1);
+    // same id, but B's own snapshot won — A's stale payload never applied
+    expect(result.current.notifications[0].userId).toBe("u-2");
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.unreadBySession).toEqual({ "ses-z": 1 });
     expect(result.current.error).toBeNull();
   });
 
@@ -254,6 +295,9 @@ describe("useNotifications stream robustness", () => {
 
     authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
     rerender();
+    act(() => {
+      notifyAuth();
+    });
     await act(async () => {
       snapshot.resolve({
         ok: true,
@@ -268,9 +312,41 @@ describe("useNotifications stream robustness", () => {
       await Promise.all([snapshotRefresh, failedRefresh]);
     });
 
-    expect(result.current.notifications).toHaveLength(0);
-    expect(result.current.unreadCount).toBe(0);
-    expect(result.current.unreadBySession).toEqual({});
+    expect(result.current.notifications).toHaveLength(1);
+    expect(result.current.notifications[0].userId).toBe("u-2");
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.unreadBySession).toEqual({ "ses-z": 1 });
+    expect(result.current.error).toBeNull();
+  });
+
+  it("discards a markRead receipt that resolves after the identity changes", async () => {
+    const pending = deferred<unknown>();
+    apiMock.markNotificationRead.mockImplementationOnce(() => pending.promise);
+    const { result, rerender } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+
+    let read!: Promise<void>;
+    act(() => {
+      read = result.current.markRead("n-1");
+    });
+    authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
+    rerender();
+    act(() => {
+      notifyAuth();
+    });
+    // B's own same-id snapshot lands first — the receipt must not touch it
+    await waitFor(() => expect(result.current.unreadBySession).toEqual({ "ses-z": 1 }));
+    await act(async () => {
+      pending.resolve({ ok: true });
+      await read;
+    });
+
+    expect(apiMock.markNotificationRead).toHaveBeenCalledWith("n-1");
+    expect(result.current.notifications).toHaveLength(1);
+    expect(result.current.notifications[0].userId).toBe("u-2");
+    expect(result.current.notifications[0].readAt).toBeNull();
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.unreadBySession).toEqual({ "ses-z": 1 });
     expect(result.current.error).toBeNull();
   });
 
@@ -281,12 +357,17 @@ describe("useNotifications stream robustness", () => {
 
     authMock.session = { jwt: "other-jwt", email: "o@e.com", userId: "u-2" };
     rerender();
+    act(() => {
+      notifyAuth();
+    });
 
     // the tenant switch itself triggers a fetch — no 15s wait for B's snapshot
     await waitFor(() => expect(apiMock.getNotifications.mock.calls.length).toBeGreaterThan(calls));
-    await waitFor(() => expect(result.current.unreadCount).toBe(0));
-    expect(result.current.notifications).toHaveLength(0);
-    expect(result.current.notifications.find((n) => n.id === "n-1")).toBeUndefined();
+    await waitFor(() => expect(result.current.unreadBySession).toEqual({ "ses-z": 1 }));
+    expect(result.current.notifications).toHaveLength(1);
+    // same bell id, but it is B's own data — nothing of A's survived
+    expect(result.current.notifications[0].userId).toBe("u-2");
+    expect(result.current.unreadCount).toBe(1);
     expect(result.current.error).toBeNull();
   });
 
@@ -299,6 +380,9 @@ describe("useNotifications stream robustness", () => {
 
     authMock.session = { jwt: "new-jwt", email: "new@e.com", userId: "u-3" };
     rerender({ poll: true });
+    act(() => {
+      notifyAuth();
+    });
 
     await waitFor(() => expect(result.current.unreadCount).toBe(1));
     expect(result.current.notifications).toHaveLength(1);
