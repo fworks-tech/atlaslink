@@ -64,18 +64,30 @@ export function useProjects() {
 
   const ensureInbox = useCallback(async (): Promise<void> => {
     if (ensuredInbox.current) return;
+    // claim before awaiting so a second caller in this tab cannot start the
+    // same provisioning; a failure below releases it for a retry
+    ensuredInbox.current = true;
     const generation = identityGeneration.current;
     try {
-      const res = await listProjects();
-      if (generation !== identityGeneration.current) return;
-      setProjects(res.projects);
-      if (res.projects.length === 0) {
+      const provision = async (): Promise<void> => {
+        if (generation !== identityGeneration.current) return;
+        const res = await listProjects();
+        if (generation !== identityGeneration.current) return;
+        setProjects(res.projects);
+        if (res.projects.length > 0) return;
         const created = await createProject({ name: "inbox" });
         if (generation !== identityGeneration.current) return;
         setProjects([created.project]);
+      };
+      const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+      if (locks?.request) {
+        // cross-tab: the next tab re-lists inside the lock and finds this inbox
+        await locks.request(`atlaslink:inbox:${identityRef.current ?? "anon"}`, provision);
+      } else {
+        await provision();
       }
-      ensuredInbox.current = true;
     } catch (err) {
+      ensuredInbox.current = false;
       if (generation !== identityGeneration.current) return;
       setError(err instanceof Error ? err.message : "failed to prepare inbox");
     }
