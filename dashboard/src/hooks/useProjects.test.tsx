@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { useProjects } from "./useProjects";
+import { saveAuth } from "@/lib/auth";
 
 describe("useProjects", () => {
   const originalFetch = globalThis.fetch;
@@ -10,6 +11,7 @@ describe("useProjects", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    window.localStorage.removeItem("atlaslink:auth:jwt");
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
   });
@@ -61,5 +63,41 @@ describe("useProjects", () => {
       expect(p).toBeNull();
     });
     expect(result.current.error).toMatch(/boom|failed/);
+  });
+
+  it("discards a listing started for the previous identity", async () => {
+    const A = [{ id: "proj-a", name: "alpha", createdAt: new Date().toISOString() }];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    let resolveList!: (res: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      resolveList = resolve;
+    });
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ ok: true, projects: A }))
+      .mockImplementationOnce(() => pending) as never;
+
+    saveAuth("tenant-a", "a@e.com", "u-a");
+    const { result } = renderHook(() => useProjects());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let ensure!: Promise<void>;
+    act(() => {
+      ensure = result.current.ensureInbox();
+    });
+
+    act(() => {
+      saveAuth("tenant-b", "b@e.com", "u-b");
+    });
+    expect(result.current.projects).toEqual([]);
+
+    await act(async () => {
+      resolveList(json({ ok: true, projects: A }));
+      await ensure;
+    });
+    // tenant A's late listing never reaches tenant B's sidebar
+    expect(result.current.projects).toEqual([]);
+    expect(result.current.error).toBeNull();
   });
 });
