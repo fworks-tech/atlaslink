@@ -1,9 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getNotifications, markNotificationRead } from "@/lib/api";
+import { fetchStreamTicket, getNotifications, markNotificationRead } from "@/lib/api";
 import type { Notification } from "@/lib/types";
-import { loadAuth } from "@/lib/auth";
+import { loadAuth, subscribeAuth } from "@/lib/auth";
 
 const POLL_INTERVAL_MS = 15000;
 
@@ -48,8 +48,18 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
     }
   }, [applySnapshot]);
 
-  const identity = loadAuth()?.jwt ?? null;
+  const [identity, setIdentity] = useState<string | null>(() => loadAuth()?.jwt ?? null);
   const previousIdentity = useRef(identity);
+
+  useEffect(() => {
+    // subscribe before reading: a sign-in between the initializer and this
+    // effect would otherwise be missed until the next auth change
+    const sync = () => setIdentity(loadAuth()?.jwt ?? null);
+    const unsubscribe = subscribeAuth(sync);
+    sync();
+    return unsubscribe;
+  }, []);
+
   useEffect(() => {
     if (previousIdentity.current === identity) return;
     previousIdentity.current = identity;
@@ -62,7 +72,8 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   }, [identity]);
 
   useEffect(() => {
-    if (!poll) return;
+    // signed out: no request, so a late 401 cannot clear a newer session
+    if (!poll || !identity) return;
     let cancelled = false;
     const generation = identityGeneration.current;
     void (async () => {
@@ -82,7 +93,7 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [poll, refresh, applySnapshot]);
+  }, [poll, identity, refresh, applySnapshot]);
 
   // live bells: prepend + bump counts without a REST round-trip.
   // The stream follows the signed-in identity: sign-out closes it, sign-in
@@ -122,20 +133,15 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
     };
     const session = loadAuth();
     if (!session?.jwt) return;
-    void fetch("/api/auth/stream-ticket", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${session.jwt}` },
-    })
-      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`ticket ${res.status}`))))
-      .then((body: unknown) => {
+    void (async () => {
+      try {
+        const ticket = await fetchStreamTicket(session.jwt);
         if (cancelled) return;
-        const ticket = (body as { ticket?: unknown }).ticket;
-        if (typeof ticket !== "string" || ticket.length === 0) throw new Error("no ticket");
         listen(url(ticket));
-      })
-      .catch(() => {
+      } catch {
         // Polling remains the source of truth when a live ticket is unavailable.
-      });
+      }
+    })();
     return () => {
       cancelled = true;
       esRef.current?.close();
@@ -144,11 +150,14 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   }, [poll, identity]);
 
   const markRead = useCallback(async (id: string) => {
+    const generation = identityGeneration.current;
     try {
       await markNotificationRead(id);
     } catch {
       return; // 404 (another user's bell) or offline — poller heals on next tick
     }
+    // a tenant switch mid-flight clears the list: never apply A's receipt to B
+    if (generation !== identityGeneration.current) return;
     const target = notificationsRef.current.find((n) => n.id === id);
     const alreadyRead = target?.readAt !== null;
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, readAt: new Date().toISOString() } : n)));

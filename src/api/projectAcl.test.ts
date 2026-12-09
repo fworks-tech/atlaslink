@@ -19,7 +19,7 @@ import { sqliteMigrations } from '../session/sqliteMigrations'
 import { jsonRequest } from '../test/serverHarness'
 import { canManageMembers, canReadProject, canWriteProject } from './projectAcl'
 
-async function createAclServer(): Promise<{ port: number; close: () => Promise<void> }> {
+async function createAclServer(backendOverride?: SessionStore): Promise<{ port: number; close: () => Promise<void> }> {
   const file = join(tmpdir(), `atlaslink-acl-${Date.now()}.sqlite`)
   const sqlite = new Database(file)
   const db = new SQLiteDb(sqlite)
@@ -38,7 +38,7 @@ async function createAclServer(): Promise<{ port: number; close: () => Promise<v
   const sse = new SseHandler(log, broadcaster)
   const registry = new TaskRegistry()
   const queue = new SessionQueue({ broadcaster, registry, runner: async () => {} })
-  const backend = new SessionStore()
+  const backend = backendOverride ?? new SessionStore()
   const app = await createAppServer({
     log,
     registry,
@@ -85,8 +85,30 @@ function auth(token: string): { authorization: string } {
   return { authorization: `Bearer ${token}` }
 }
 
-test('A4: creator becomes owner; non-member reads 404; viewer 403 on write', async () => {
-  const { port, close } = await createAclServer()
+test('A4: a failed owner assignment leaves no ownerless project behind', async () => {
+  const backend = new SessionStore()
+  const realSet = backend.setProjectMember.bind(backend)
+  let failOwner = false
+  backend.setProjectMember = async (projectId, userId, role) => {
+    if (failOwner) throw new Error('owner write failed')
+    return realSet(projectId, userId, role)
+  }
+  const { port, close } = await createAclServer(backend)
+  try {
+    const alice = await register(port, 'alice-owner@example.com')
+    failOwner = true
+    const created = await jsonRequest(port, 'POST', '/v1/projects', { name: 'doomed' }, auth(alice.token))
+    assert.equal(created.status, 500)
+    failOwner = false
+    // an ownerless project would stay visible tenant-wide and mask the failure
+    const list = JSON.parse((await jsonRequest(port, 'GET', '/v1/projects', undefined, auth(alice.token))).body)
+    assert.ok(!list.projects.some((p: { name: string }) => p.name === 'doomed'))
+  } finally {
+    await close()
+  }
+})
+
+test('A4: creator becomes owner; non-member reads 404; viewer 403 on write', async () => {  const { port, close } = await createAclServer()
   try {
     const alice = await register(port, 'alice@example.com')
     const bob = await register(port, 'bob@example.com')

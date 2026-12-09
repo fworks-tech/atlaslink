@@ -42,7 +42,14 @@ export function registerProjectRoutes(app: FastifyInstance, deps: ProjectDeps): 
       const project = await tenantCtx.backend.createProject(id, name)
       // first creator becomes owner automatically (A4); dev callers have no identity
       if (request.auth?.userId) {
-        await tenantCtx.backend.setProjectMember(id, request.auth.userId, 'owner')
+        try {
+          await tenantCtx.backend.setProjectMember(id, request.auth.userId, 'owner')
+        } catch (err) {
+          // an ownerless project reads as tenant-wide legacy state, so leaving
+          // it behind would hide the failed assignment from every later retry
+          await tenantCtx.backend.deleteProject(id).catch(() => {})
+          throw err
+        }
       }
       return reply.code(201).send({ ok: true, project })
     }

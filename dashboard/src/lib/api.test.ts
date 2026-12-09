@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { ApiError, fetchJSON, getTasks, replyToSession } from "./api";
+import { ApiError, fetchJSON, fetchStreamTicket, getTasks, replyToSession } from "./api";
 
 function jsonResponse(body: unknown, status = 200, statusText?: string): Response {
   return new Response(JSON.stringify(body), {
@@ -120,5 +120,38 @@ describe("request builder contract", () => {
     expect(seen[0].url).toBe("/api/tasks/a%2Fb%20c/reply");
     expect((seen[0].init?.headers as Headers).get("Content-Type")).toBe("application/json");
     expect(seen[0].init?.body).toBe(JSON.stringify({ content: "hi" }));
+  });
+});
+
+describe("fetchStreamTicket", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it("posts the bearer and returns the ticket", async () => {
+    const seen: Array<{ url: string; init?: RequestInit }> = [];
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      seen.push({ url, init });
+      return jsonResponse({ ok: true, ticket: "tkt.jwt.sig" });
+    }) as unknown as typeof fetch;
+    await expect(fetchStreamTicket("user.jwt.sig")).resolves.toBe("tkt.jwt.sig");
+    expect(seen[0].url).toBe("/api/auth/stream-ticket");
+    expect(seen[0].init?.method).toBe("POST");
+    expect((seen[0].init?.headers as { Authorization?: string }).Authorization).toBe("Bearer user.jwt.sig");
+  });
+
+  it("rejects on ticket-issuer failure", async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({ ok: false }, 401)) as unknown as typeof fetch;
+    await expect(fetchStreamTicket("expired.jwt")).rejects.toThrow("ticket 401");
+  });
+
+  it("rejects a missing or empty ticket", async () => {
+    globalThis.fetch = vi.fn(async () => jsonResponse({ ok: true })) as unknown as typeof fetch;
+    await expect(fetchStreamTicket("user.jwt.sig")).rejects.toThrow("no ticket");
+    globalThis.fetch = vi.fn(async () => jsonResponse({ ok: true, ticket: "" })) as unknown as typeof fetch;
+    await expect(fetchStreamTicket("user.jwt.sig")).rejects.toThrow("no ticket");
   });
 });
