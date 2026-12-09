@@ -87,8 +87,9 @@ export function useProjects() {
         await provision();
       }
     } catch (err) {
-      ensuredInbox.current = false;
+      // a stale failure must not release the successor identity's claim
       if (generation !== identityGeneration.current) return;
+      ensuredInbox.current = false;
       setError(err instanceof Error ? err.message : "failed to prepare inbox");
     }
   }, []);
