@@ -206,6 +206,8 @@ describe("useNotifications stream robustness", () => {
     const { unmount } = renderHook(() => useNotifications());
     await act(async () => {});
     expect(FakeEventSource.instances).toHaveLength(0);
+    // signed out: no poll request whose 401 could clear a later session
+    expect(apiMock.getNotifications).not.toHaveBeenCalled();
     unmount();
     authMock.session = { jwt: "test-jwt", email: "t@e.com", userId: "u-1" };
     const off = renderHook(() => useNotifications({ poll: false }));

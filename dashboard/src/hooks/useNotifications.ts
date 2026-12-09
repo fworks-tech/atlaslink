@@ -51,7 +51,14 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   const [identity, setIdentity] = useState<string | null>(() => loadAuth()?.jwt ?? null);
   const previousIdentity = useRef(identity);
 
-  useEffect(() => subscribeAuth(() => setIdentity(loadAuth()?.jwt ?? null)), []);
+  useEffect(() => {
+    // subscribe before reading: a sign-in between the initializer and this
+    // effect would otherwise be missed until the next auth change
+    const sync = () => setIdentity(loadAuth()?.jwt ?? null);
+    const unsubscribe = subscribeAuth(sync);
+    sync();
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (previousIdentity.current === identity) return;
@@ -65,7 +72,8 @@ export function useNotifications({ poll = true }: { poll?: boolean } = {}) {
   }, [identity]);
 
   useEffect(() => {
-    if (!poll) return;
+    // signed out: no request, so a late 401 cannot clear a newer session
+    if (!poll || !identity) return;
     let cancelled = false;
     const generation = identityGeneration.current;
     void (async () => {

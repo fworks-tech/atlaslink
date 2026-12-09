@@ -68,7 +68,14 @@ export function useEvents({ enabled = true }: { enabled?: boolean } = {}) {
   const lastEventId = useRef<string | null>(null);
   const previousIdentity = useRef(identity);
 
-  useEffect(() => subscribeAuth(() => setIdentity(loadAuth()?.jwt ?? null)), []);
+  useEffect(() => {
+    // subscribe before reading: a sign-in between the initializer and this
+    // effect would otherwise be missed until the next auth change
+    const sync = () => setIdentity(loadAuth()?.jwt ?? null);
+    const unsubscribe = subscribeAuth(sync);
+    sync();
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (previousIdentity.current === identity) return;
