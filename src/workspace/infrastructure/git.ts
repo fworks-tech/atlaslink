@@ -232,15 +232,27 @@ async function hasHead(repo: string): Promise<boolean> {
   }
 }
 
+/** Recovery artifacts (batch backups/staged temps) excluded from history by code (#426 review). */
+const RECOVERY_GLOB = '.atlas-tmp-*'
+
 /** Credential patterns seeded as the workspace's .gitignore — keeps secrets out of every commit path (#301 review). */
-const GITIGNORE_SEED = [...SECRET_GLOBS, '.agenthood/', '*.atlas-tmp-*', ''].join('\n')
+const GITIGNORE_SEED = [...SECRET_GLOBS, '.agenthood/', RECOVERY_GLOB, ''].join('\n')
 
 async function stagedPaths(repo: string): Promise<string[]> {
   return (await git(repo, ['diff', '--cached', '--name-only', '-z'], { raw: true })).split('\0').filter(Boolean)
 }
 
+/** Short sibling artifact name: appending to the target name would overflow the basename limit on long paths. */
+function tempSiblingPath(target: string): string {
+  return join(dirname(target), `.atlas-tmp-${randomUUID()}`)
+}
+
+function isRecoveryArtifact(path: string): boolean {
+  return basename(path).startsWith('.atlas-tmp-')
+}
+
 function excludedStagedPath(path: string): boolean {
-  return (isReservedRepoPath(path) && path !== '.gitignore' && path !== '.gitattributes') || isSecretShapedPath(path)
+  return (isReservedRepoPath(path) && path !== '.gitignore' && path !== '.gitattributes') || isSecretShapedPath(path) || isRecoveryArtifact(path)
 }
 
 async function assertNoForbiddenStaged(repo: string): Promise<void> {
@@ -282,9 +294,12 @@ export async function ensureWorkspace(repo: string): Promise<void> {
     const gitignore = join(repo, '.gitignore')
     if (!existsSync(gitignore)) writeFileSync(gitignore, GITIGNORE_SEED, 'utf8')
     else {
+      // The recovery-artifact glob here is belt-and-braces only: staging
+      // excludes `.atlas-tmp-*` by code, so a nested negation cannot commit
+      // a backup even when this rule is overridden (#426 review).
       const current = readFileSync(gitignore, 'utf8')
       const lines = new Set(current.split(/\r?\n/))
-      const missing = [...SECRET_GLOBS, '.agenthood/', '*.atlas-tmp-*'].filter((pattern) => !lines.has(pattern))
+      const missing = [...SECRET_GLOBS, '.agenthood/', RECOVERY_GLOB].filter((pattern) => !lines.has(pattern))
       if (missing.length > 0) {
         writeFileSync(gitignore, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`, 'utf8')
       }
@@ -359,9 +374,9 @@ interface BatchTarget {
   relPath: string
   /** Absolute target path (canonical root + relative path). */
   target: string
-  /** Absolute path of the staged temp file, or null before staging. */
+  /** Absolute path of the staged temp file (short sibling name), or null before staging. */
   staged: string | null
-  /** Pre-batch content snapshot path, or null when the target did not exist. */
+  /** Pre-batch content snapshot path (short sibling name), or null when the target did not exist. */
   backup: string | null
   /** Snapshot of the pre-batch file mode, or null when the target did not exist. */
   mode: number | null
@@ -475,7 +490,7 @@ export async function applySessionWrite(
       for (const entry of targets) {
         const stat = lstatSync(entry.target, { throwIfNoEntry: false })
         if (stat) {
-          const backup = `${entry.target}.atlas-tmp-${randomUUID()}`
+          const backup = tempSiblingPath(entry.target)
           copyFileSync(entry.target, backup)
           entry.backup = backup
           entry.mode = statSync(entry.target).mode
@@ -502,8 +517,8 @@ export async function applySessionWrite(
         assertAllowedTarget(root, canonicalTarget(root, entry.target), entry.relPath)
         const resolvedParent = realpathSync.native(parent)
         assertAllowedTarget(root, resolve(resolvedParent, basename(entry.target)), entry.relPath)
-        const staged = `${entry.target}.atlas-tmp-${randomUUID()}`
-        writeFileSync(staged, write.content, 'utf8')
+        const staged = tempSiblingPath(entry.target)
+        writeFileSync(staged, write.content, { encoding: 'utf8', mode: (entry.mode ?? 0o666) & 0o777 })
         if (entry.mode !== null) chmodSync(staged, entry.mode)
         entry.staged = staged
       }

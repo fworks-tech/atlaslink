@@ -685,6 +685,31 @@ test('applySessionWrite preserves the executable bit on update', async () => {
   }
 })
 
+test('commitAll excludes nested-negated recovery artifacts from history', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    mkdirSync(join(repo, 'docs'))
+    writeFileSync(join(repo, 'docs', '.gitignore'), '!*\n')
+    writeFileSync(join(repo, 'docs', 'report.md'), 'v1')
+    await commitAll(repo, { message: 'seed docs', sessionId: 'ses-seed' })
+    await applySessionWrite(
+      repo,
+      [
+        { path: 'docs/report.md', content: 'v2' },
+        { path: 'notes.md', content: 'second' },
+      ],
+      { message: 'batch', sessionId: 'ses-batch' }
+    )
+    const files = await listAt(repo, 'HEAD')
+    assert.ok(!files.some((file) => file.includes('.atlas-tmp-')))
+    assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v2')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test('applySessionWrite retry after failure publishes the batch exactly once', async () => {
   const repo = tempWorkspace()
   try {
