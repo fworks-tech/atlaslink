@@ -781,6 +781,28 @@ test('applySessionWrite rolls back after publication when finalization fails', a
   }
 })
 
+test('applySessionWrite recovers the index when a stale lock blocks the reset', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'seed.md'), 'seed')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    // a stale index.lock makes the finalize guard and the rollback reset
+    // fail the first time; recovery must remove it, reset, and leave no
+    // staged trace of the failed batch
+    writeFileSync(join(repo, '.git', 'index.lock'), '')
+    await assert.rejects(
+      applySessionWrite(repo, [{ path: 'new.md', content: 'new' }], { message: 'batch', sessionId: 'ses-lock' }),
+      /index\.lock|Unable to create/
+    )
+    assert.equal(existsSync(join(repo, 'new.md')), false)
+    assert.equal(sh(repo, ['diff', '--cached', '--name-only']), '')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test('applySessionWrite retry after failure publishes the batch exactly once', async () => {
   const repo = tempWorkspace()
   try {

@@ -430,6 +430,27 @@ function rollbackBatch(targets: BatchTarget[]): void {
 }
 
 /**
+ * Drops staged entries back to HEAD after a failed batch commit, so the
+ * batch leaves no staged trace. If the reset itself fails (e.g. an
+ * `index.lock` appeared after `git add -A`), remove the lock and retry
+ * once: inside the workspace lock our own git processes are serialized,
+ * so a lock found here is stale or from an out-of-contract writer.
+ * Best-effort — the original batch error still propagates (#426 review).
+ */
+async function resetIndexToHead(repo: string): Promise<void> {
+  try {
+    await git(repo, ['reset', '--mixed', 'HEAD'])
+  } catch {
+    try {
+      rmSync(join(repo, '.git', 'index.lock'), { force: true })
+      await git(repo, ['reset', '--mixed', 'HEAD'])
+    } catch {
+      // best effort: the original batch error still propagates to the caller
+    }
+  }
+}
+
+/**
  * Applies a session's file writes as one locked batch: every file lands in
  * the working tree and the whole batch becomes a single commit carrying the
  * `session: <id>` attribution trailer, so git history and the session event
@@ -552,7 +573,7 @@ export async function applySessionWrite(
       // the index back to HEAD so a failed batch leaves no staged trace
       // (unrelated pre-staged entries are lost only in that same failure
       // window — commitAll already rewrites the index on its next run)
-      await git(repo, ['reset', '--mixed', 'HEAD']).catch(() => {})
+      await resetIndexToHead(repo)
       rollbackBatch(targets)
       throw err
     }
