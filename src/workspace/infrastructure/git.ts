@@ -462,7 +462,8 @@ async function resetIndexToHead(repo: string): Promise<void> {
  * @param opts - commit `message` and optional `sessionId` attribution trailer
  * @returns the new commit sha; the current HEAD sha when nothing changed
  * @throws {Error} when the batch is empty, a path fails `safeRepoPath`, or
- * git fails (message/sessionId rules are {@link commitAll}'s)
+ * git fails (message/sessionId rules are {@link commitAll}'s, validated here
+ * before anything touches disk)
  */
 export async function applySessionWrite(
   repo: string,
@@ -470,6 +471,10 @@ export async function applySessionWrite(
   opts: { message: string; sessionId?: string }
 ): Promise<string> {
   if (writes.length === 0) throw new Error('applySessionWrite requires at least one write')
+  // Validate commit opts before touching disk: commitAll checks them only
+  // after publication, and an invalid call must leave nothing to roll back
+  if (!opts.message.trim()) throw new Error('commit message must not be empty')
+  if (opts.sessionId && /[\r\n]/.test(opts.sessionId)) throw new Error('sessionId must be a single line')
   for (const write of writes) {
     safeRepoPath(write.path)
     if (isSecretShapedPath(write.path)) {
@@ -506,7 +511,7 @@ export async function applySessionWrite(
         backup: null,
         mode: null,
         createdDirs: [],
-        existed: lstatSync(target, { throwIfNoEntry: false }) !== undefined,
+        existed: stat !== undefined,
         published: false,
       }
     })
@@ -519,7 +524,15 @@ export async function applySessionWrite(
         const stat = lstatSync(entry.target, { throwIfNoEntry: false })
         if (stat) {
           const backup = tempSiblingPath(entry.target)
-          copyFileSync(entry.target, backup)
+          try {
+            copyFileSync(entry.target, backup)
+          } catch (err) {
+            // remove the partial snapshot here: it is registered nowhere
+            // yet, and registering it would let rollback rename partial
+            // content over the target
+            rmSync(backup, { force: true })
+            throw err
+          }
           entry.backup = backup
           entry.mode = statSync(entry.target).mode
         }

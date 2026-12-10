@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -22,6 +22,18 @@ function tempWorkspace(): string {
  */
 function sh(repo: string, args: string[]): string {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
+}
+
+/** Asserts no recovery artifact survived anywhere outside `.git` (gitignore hides them from status). */
+function assertNoRecoveryOrphans(repo: string): void {
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue
+      assert.ok(!entry.name.startsWith('.atlas-tmp-'), `orphaned recovery artifact: ${join(dir, entry.name)}`)
+      if (entry.isDirectory()) walk(join(dir, entry.name))
+    }
+  }
+  walk(repo)
 }
 
 test('ensureWorkspace is idempotent and leaves exactly one baseline commit', async () => {
@@ -519,6 +531,29 @@ test('applySessionWrite refuses credential-shaped paths and .gitignore keeps sec
   }
 })
 
+test('applySessionWrite rejects invalid commit opts before touching disk', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'seed.md'), 'seed')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    await assert.rejects(
+      applySessionWrite(repo, [{ path: 'new.md', content: 'x' }], { message: '   ', sessionId: 'ses-bad' }),
+      /must not be empty/
+    )
+    await assert.rejects(
+      applySessionWrite(repo, [{ path: 'new.md', content: 'x' }], { message: 'ok', sessionId: 'ses-1\ninjected: yes' }),
+      /single line/
+    )
+    assert.equal(existsSync(join(repo, 'new.md')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assertNoRecoveryOrphans(repo)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test('applySessionWrite rolls back earlier writes when a later file fails', async () => {
   const repo = tempWorkspace()
   try {
@@ -634,6 +669,7 @@ test('applySessionWrite fails cleanly when a batch target is a directory', async
     assert.equal(readFileSync(join(repo, 'first.md'), 'utf8'), 'before')
     assert.equal(sh(repo, ['status', '--porcelain']), '')
     assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assertNoRecoveryOrphans(repo)
   } finally {
     rmSync(repo, { recursive: true, force: true })
   }
@@ -661,6 +697,7 @@ test('applySessionWrite rollback never deletes an unsnapshotted existing file', 
     assert.equal(readFileSync(join(repo, 'keep.md'), 'utf8'), 'precious')
     assert.equal(sh(repo, ['status', '--porcelain']), '')
     assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assertNoRecoveryOrphans(repo)
   } finally {
     rmSync(repo, { recursive: true, force: true })
   }
