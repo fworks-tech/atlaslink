@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -22,6 +22,18 @@ function tempWorkspace(): string {
  */
 function sh(repo: string, args: string[]): string {
   return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim()
+}
+
+/** Asserts no recovery artifact survived anywhere outside `.git` (gitignore hides them from status). */
+function assertNoRecoveryOrphans(repo: string): void {
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.git') continue
+      assert.ok(!entry.name.startsWith('.atlas-tmp-'), `orphaned recovery artifact: ${join(dir, entry.name)}`)
+      if (entry.isDirectory()) walk(join(dir, entry.name))
+    }
+  }
+  walk(repo)
 }
 
 test('ensureWorkspace is idempotent and leaves exactly one baseline commit', async () => {
@@ -514,6 +526,344 @@ test('applySessionWrite refuses credential-shaped paths and .gitignore keeps sec
     writeFileSync(join(repo, '.env'), 'KEY=1')
     await commitAll(repo, { message: 'stray dirt', sessionId: 'ses-s' })
     assert.deepEqual(await listAt(repo, 'HEAD'), ['.gitignore'])
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rejects invalid commit opts before touching disk', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'seed.md'), 'seed')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    await assert.rejects(
+      applySessionWrite(repo, [{ path: 'new.md', content: 'x' }], { message: '   ', sessionId: 'ses-bad' }),
+      /must not be empty/
+    )
+    await assert.rejects(
+      applySessionWrite(repo, [{ path: 'new.md', content: 'x' }], { message: 'ok', sessionId: 'ses-1\ninjected: yes' }),
+      /single line/
+    )
+    assert.equal(existsSync(join(repo, 'new.md')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assertNoRecoveryOrphans(repo)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rolls back earlier writes when a later file fails', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'keep.md'), 'original')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    symlinkSync(join(repo, 'nowhere.md'), join(repo, 'link.md'))
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'keep.md', content: 'overwritten' },
+          { path: 'fresh/nested.md', content: 'new file' },
+          { path: 'link.md', content: 'hijack' },
+        ],
+        { message: 'batch', sessionId: 'ses-batch' }
+      ),
+      /symlink/
+    )
+    // nothing from the failed batch is visible: the overwrite reverted, the
+    // new file is gone, and the only untracked entry is the pre-existing
+    // hostile symlink itself, which the batch never owned (#426)
+    assert.equal(readFileSync(join(repo, 'keep.md'), 'utf8'), 'original')
+    assert.equal(existsSync(join(repo, 'fresh')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '?? link.md')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite leaves no partial batch when staging fails mid-commit', async () => {
+  if (process.platform === 'win32') return
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'seed.md'), 'seed')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    // a read-only new directory makes the publish rename fail after the
+    // first target has already been renamed, forcing the rollback path
+    const freshParent = join(repo, 'fresh')
+    mkdirSync(freshParent)
+    chmodSync(freshParent, 0o555)
+    try {
+      await assert.rejects(
+        applySessionWrite(
+          repo,
+          [
+            { path: 'first.md', content: 'first' },
+            { path: 'fresh/second.md', content: 'second' },
+          ],
+          { message: 'batch', sessionId: 'ses-batch' }
+        )
+      )
+    } finally {
+      chmodSync(freshParent, 0o755)
+    }
+    assert.equal(existsSync(join(repo, 'first.md')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite preserves unrelated dirt when a batch fails', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'unrelated.txt'), 'user work')
+    symlinkSync(join(repo, 'nowhere.md'), join(repo, 'link.md'))
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'batch-a.md', content: 'a' },
+          { path: 'link.md', content: 'hijack' },
+        ],
+        { message: 'batch', sessionId: 'ses-batch' }
+      ),
+      /symlink/
+    )
+    assert.equal(readFileSync(join(repo, 'unrelated.txt'), 'utf8'), 'user work')
+    assert.equal(existsSync(join(repo, 'batch-a.md')), false)
+    // the only untracked entries are the pre-existing dirt and the hostile
+    // symlink itself — nothing the batch wrote survives
+    assert.equal(sh(repo, ['status', '--porcelain']), '?? link.md\n?? unrelated.txt')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '1')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite fails cleanly when a batch target is a directory', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'first.md'), 'before')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    mkdirSync(join(repo, 'adir'))
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'first.md', content: 'after' },
+          { path: 'adir', content: 'cannot land on a directory' },
+        ],
+        { message: 'batch', sessionId: 'ses-dir' }
+      )
+    )
+    // the snapshot/staging failure left nothing behind: no overwritten
+    // content, no orphaned .atlas-tmp entries, no new commit
+    assert.equal(readFileSync(join(repo, 'first.md'), 'utf8'), 'before')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assertNoRecoveryOrphans(repo)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rollback never deletes an unsnapshotted existing file', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    // the directory target fails its snapshot; the file target listed after
+    // it was never snapshotted, so rollback must leave it exactly as it was
+    mkdirSync(join(repo, 'adir'))
+    writeFileSync(join(repo, 'keep.md'), 'precious')
+    await commitAll(repo, { message: 'seed keep', sessionId: 'ses-seed' })
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'adir', content: 'cannot land on a directory' },
+          { path: 'keep.md', content: 'overwritten' },
+        ],
+        { message: 'batch', sessionId: 'ses-guard' }
+      )
+    )
+    assert.equal(readFileSync(join(repo, 'keep.md'), 'utf8'), 'precious')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assertNoRecoveryOrphans(repo)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite preserves the executable bit on update', async () => {
+  if (process.platform === 'win32') return
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\necho v1\n')
+    chmodSync(join(repo, 'run.sh'), 0o755)
+    await commitAll(repo, { message: 'seed script', sessionId: 'ses-seed' })
+    await applySessionWrite(repo, [{ path: 'run.sh', content: '#!/bin/sh\necho v2\n' }], {
+      message: 'update script',
+      sessionId: 'ses-upd',
+    })
+    assert.equal(readFileSync(join(repo, 'run.sh'), 'utf8'), '#!/bin/sh\necho v2\n')
+    assert.equal(statSync(join(repo, 'run.sh')).mode & 0o777, 0o755)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('commitAll excludes nested-negated recovery artifacts from history', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    mkdirSync(join(repo, 'docs'))
+    writeFileSync(join(repo, 'docs', '.gitignore'), '!*\n')
+    writeFileSync(join(repo, 'docs', 'report.md'), 'v1')
+    await commitAll(repo, { message: 'seed docs', sessionId: 'ses-seed' })
+    await applySessionWrite(
+      repo,
+      [
+        { path: 'docs/report.md', content: 'v2' },
+        { path: 'notes.md', content: 'second' },
+      ],
+      { message: 'batch', sessionId: 'ses-batch' }
+    )
+    const files = await listAt(repo, 'HEAD')
+    assert.ok(!files.some((file) => file.includes('.atlas-tmp-')))
+    assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v2')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rolls back after publication when finalization fails', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    mkdirSync(join(repo, 'docs'))
+    writeFileSync(join(repo, 'docs', '.gitignore'), '!*\n')
+    writeFileSync(join(repo, 'docs', 'report.md'), 'v1')
+    if (process.platform !== 'win32') chmodSync(join(repo, 'docs', 'report.md'), 0o750)
+    await commitAll(repo, { message: 'seed docs', sessionId: 'ses-seed' })
+    // plant a committed recovery artifact via plumbing so commitAll's
+    // forbidden-staged guard fails deterministically after publication
+    const junkBlob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], {
+      input: 'junk',
+      encoding: 'utf8',
+    }).trim()
+    execFileSync('git', ['-C', repo, 'update-index', '--add', '--cacheinfo', `100644,${junkBlob},docs/.atlas-tmp-junk`], { encoding: 'utf8' })
+    const tree = sh(repo, ['write-tree'])
+    const planted = execFileSync(
+      'git',
+      ['-C', repo, '-c', 'user.name=atlaslink', '-c', 'user.email=atlaslink@localhost', 'commit-tree', tree, '-p', 'HEAD', '-m', 'plant junk'],
+      { encoding: 'utf8' }
+    ).trim()
+    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', planted], { encoding: 'utf8' })
+    execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
+    const headBefore = sh(repo, ['rev-parse', 'HEAD'])
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'docs/report.md', content: 'v2' },
+          { path: 'fresh/new.md', content: 'new' },
+        ],
+        { message: 'batch', sessionId: 'ses-fin' }
+      ),
+      /refusing to stage/
+    )
+    // publication happened, then finalization failed: everything the batch
+    // touched is restored and HEAD did not move
+    assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v1')
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(repo, 'docs', 'report.md')).mode & 0o777, 0o750)
+    }
+    assert.equal(existsSync(join(repo, 'fresh')), false)
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), headBefore)
+    // remove the planted artifact via plumbing; the retry then succeeds cleanly
+    execFileSync('git', ['-C', repo, 'update-index', '--force-remove', '--', 'docs/.atlas-tmp-junk'], { encoding: 'utf8' })
+    const tree2 = sh(repo, ['write-tree'])
+    const cleaned = execFileSync(
+      'git',
+      ['-C', repo, '-c', 'user.name=atlaslink', '-c', 'user.email=atlaslink@localhost', 'commit-tree', tree2, '-p', 'HEAD', '-m', 'remove junk'],
+      { encoding: 'utf8' }
+    ).trim()
+    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', cleaned], { encoding: 'utf8' })
+    execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
+    // the retry commits exactly the batch — no staged leftovers from the
+    // failed attempt ride along, and the planted artifact stays out
+    const sha = await applySessionWrite(
+      repo,
+      [
+        { path: 'docs/report.md', content: 'v2' },
+        { path: 'fresh/new.md', content: 'new' },
+      ],
+      { message: 'batch', sessionId: 'ses-fin' }
+    )
+    assert.equal(sh(repo, ['show', '--name-only', '--format=', 'HEAD']), 'docs/report.md\nfresh/new.md')
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), sha)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite recovers the index when a stale lock blocks the reset', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'seed.md'), 'seed')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    // a stale index.lock makes the finalize guard and the rollback reset
+    // fail the first time; recovery must remove it, reset, and leave no
+    // staged trace of the failed batch
+    writeFileSync(join(repo, '.git', 'index.lock'), '')
+    await assert.rejects(
+      applySessionWrite(repo, [{ path: 'new.md', content: 'new' }], { message: 'batch', sessionId: 'ses-lock' }),
+      /index\.lock|Unable to create/
+    )
+    assert.equal(existsSync(join(repo, 'new.md')), false)
+    assert.equal(sh(repo, ['diff', '--cached', '--name-only']), '')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite retry after failure publishes the batch exactly once', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    symlinkSync(join(repo, 'nowhere.md'), join(repo, 'link.md'))
+    const batch = [
+      { path: 'one.md', content: 'one' },
+      { path: 'two.md', content: 'two' },
+    ]
+    await assert.rejects(
+      // first attempt dies on the symlink target appended after the real batch
+      applySessionWrite(repo, [...batch, { path: 'link.md', content: 'hijack' }], {
+        message: 'apply 2 file(s)',
+        sessionId: 'ses-r',
+      }),
+      /symlink/
+    )
+    const sha = await applySessionWrite(repo, batch, { message: 'apply 2 file(s)', sessionId: 'ses-r' })
+    assert.equal(readFileSync(join(repo, 'one.md'), 'utf8'), 'one')
+    assert.equal(readFileSync(join(repo, 'two.md'), 'utf8'), 'two')
+    assert.match(sh(repo, ['log', '-1', '--format=%B']), /session: ses-r/)
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), sha)
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
   } finally {
     rmSync(repo, { recursive: true, force: true })
   }

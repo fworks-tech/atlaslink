@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -231,15 +232,27 @@ async function hasHead(repo: string): Promise<boolean> {
   }
 }
 
+/** Recovery artifacts (batch backups/staged temps) excluded from history by code (#426 review). */
+const RECOVERY_GLOB = '.atlas-tmp-*'
+
 /** Credential patterns seeded as the workspace's .gitignore — keeps secrets out of every commit path (#301 review). */
-const GITIGNORE_SEED = [...SECRET_GLOBS, '.agenthood/', ''].join('\n')
+const GITIGNORE_SEED = [...SECRET_GLOBS, '.agenthood/', RECOVERY_GLOB, ''].join('\n')
 
 async function stagedPaths(repo: string): Promise<string[]> {
   return (await git(repo, ['diff', '--cached', '--name-only', '-z'], { raw: true })).split('\0').filter(Boolean)
 }
 
+/** Short sibling artifact name: appending to the target name would overflow the basename limit on long paths. */
+function tempSiblingPath(target: string): string {
+  return join(dirname(target), `.atlas-tmp-${randomUUID()}`)
+}
+
+function isRecoveryArtifact(path: string): boolean {
+  return path.split('/').some((segment) => segment.startsWith('.atlas-tmp-'))
+}
+
 function excludedStagedPath(path: string): boolean {
-  return (isReservedRepoPath(path) && path !== '.gitignore' && path !== '.gitattributes') || isSecretShapedPath(path)
+  return (isReservedRepoPath(path) && path !== '.gitignore' && path !== '.gitattributes') || isSecretShapedPath(path) || isRecoveryArtifact(path)
 }
 
 async function assertNoForbiddenStaged(repo: string): Promise<void> {
@@ -281,9 +294,12 @@ export async function ensureWorkspace(repo: string): Promise<void> {
     const gitignore = join(repo, '.gitignore')
     if (!existsSync(gitignore)) writeFileSync(gitignore, GITIGNORE_SEED, 'utf8')
     else {
+      // The recovery-artifact glob here is belt-and-braces only: staging
+      // excludes `.atlas-tmp-*` by code, so a nested negation cannot commit
+      // a backup even when this rule is overridden (#426 review).
       const current = readFileSync(gitignore, 'utf8')
       const lines = new Set(current.split(/\r?\n/))
-      const missing = [...SECRET_GLOBS, '.agenthood/'].filter((pattern) => !lines.has(pattern))
+      const missing = [...SECRET_GLOBS, '.agenthood/', RECOVERY_GLOB].filter((pattern) => !lines.has(pattern))
       if (missing.length > 0) {
         writeFileSync(gitignore, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`, 'utf8')
       }
@@ -329,6 +345,112 @@ export async function commitAll(repo: string, opts: { message: string; sessionId
 }
 
 /**
+ * Every write target's parent directory chain must exist or be creatable
+ * without crossing a symlink — used by the batch pre-flight so a write that
+ * cannot land fails before any file is touched (#426).
+ */
+function parentChainIsLinkFree(root: string, dir: string, relPath: string): void {
+  let current = dir
+  while (current !== root) {
+    const stat = lstatSync(current, { throwIfNoEntry: false })
+    // a missing segment ends the walk only when no existing ancestor below
+    // remains unchecked — every existing segment up to root is still checked
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+      throw new Error(`refusing to write outside the workspace: ${JSON.stringify(relPath)}`)
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+}
+
+/**
+ * One target of a write batch: the resolved paths plus what existed before
+ * the batch landed, so a failed publish can restore exactly what it touched
+ * (#426) — files created by the batch are removed, overwritten files are
+ * restored from their snapshot, and unrelated dirt is never in the manifest.
+ */
+interface BatchTarget {
+  /** Workspace-relative path, verbatim from the write. */
+  relPath: string
+  /** Absolute target path (canonical root + relative path). */
+  target: string
+  /** Absolute path of the staged temp file (short sibling name), or null before staging. */
+  staged: string | null
+  /** Pre-batch content snapshot path (short sibling name), or null when the target did not exist. */
+  backup: string | null
+  /** Snapshot of the pre-batch file mode, or null when the target did not exist. */
+  mode: number | null
+  /** Parent directories the batch created (deepest first) for cleanup. */
+  createdDirs: string[]
+  /** True when the target existed before the batch (snapshot taken or attempted). */
+  existed: boolean
+  /** True once this target's staged content has been renamed into place. */
+  published: boolean
+}
+
+/** Restores every touched target to its pre-batch state; best-effort per file. */
+function rollbackBatch(targets: BatchTarget[]): void {
+  for (const entry of [...targets].reverse()) {
+    try {
+      if (entry.backup) {
+        // rename over (not copy onto) so no symlink at the target can redirect the restore
+        renameSync(entry.backup, entry.target)
+        if (entry.mode !== null) chmodSync(entry.target, entry.mode)
+      } else if (entry.published && !entry.existed) {
+        // the batch created this file: remove it. A target that existed but
+        // has no backup (snapshot failed before it, or never reached) is
+        // left untouched — deleting it would destroy content the batch
+        // never owned (#426 review).
+        rmSync(entry.target, { force: true })
+      }
+    } catch {
+      // best effort: the original error still propagates to the caller
+    }
+    try {
+      if (entry.staged) rmSync(entry.staged, { force: true })
+    } catch {
+      // best effort
+    }
+  }
+  // reverse target order: a later target's directories may nest inside an
+  // earlier target's (fresh/b after fresh/a), so deepest-first across the
+  // whole batch is only guaranteed when later targets clean up first
+  for (const entry of [...targets].reverse()) {
+    for (const dir of entry.createdDirs) {
+      try {
+        // non-recursive on purpose: a file added externally while the batch
+        // was in flight must survive; ENOTEMPTY keeps the directory (#426 review)
+        rmdirSync(dir)
+      } catch {
+        // best effort: a directory that gained content is kept, not emptied
+      }
+    }
+  }
+}
+
+/**
+ * Drops staged entries back to HEAD after a failed batch commit, so the
+ * batch leaves no staged trace. If the reset itself fails (e.g. an
+ * `index.lock` appeared after `git add -A`), remove the lock and retry
+ * once: inside the workspace lock our own git processes are serialized,
+ * so a lock found here is stale or from an out-of-contract writer.
+ * Best-effort — the original batch error still propagates (#426 review).
+ */
+async function resetIndexToHead(repo: string): Promise<void> {
+  try {
+    await git(repo, ['reset', '--mixed', 'HEAD'])
+  } catch {
+    try {
+      rmSync(join(repo, '.git', 'index.lock'), { force: true })
+      await git(repo, ['reset', '--mixed', 'HEAD'])
+    } catch {
+      // best effort: the original batch error still propagates to the caller
+    }
+  }
+}
+
+/**
  * Applies a session's file writes as one locked batch: every file lands in
  * the working tree and the whole batch becomes a single commit carrying the
  * `session: <id>` attribution trailer, so git history and the session event
@@ -340,7 +462,8 @@ export async function commitAll(repo: string, opts: { message: string; sessionId
  * @param opts - commit `message` and optional `sessionId` attribution trailer
  * @returns the new commit sha; the current HEAD sha when nothing changed
  * @throws {Error} when the batch is empty, a path fails `safeRepoPath`, or
- * git fails (message/sessionId rules are {@link commitAll}'s)
+ * git fails (message/sessionId rules are {@link commitAll}'s, validated here
+ * before anything touches disk)
  */
 export async function applySessionWrite(
   repo: string,
@@ -348,6 +471,10 @@ export async function applySessionWrite(
   opts: { message: string; sessionId?: string }
 ): Promise<string> {
   if (writes.length === 0) throw new Error('applySessionWrite requires at least one write')
+  // Validate commit opts before touching disk: commitAll checks them only
+  // after publication, and an invalid call must leave nothing to roll back
+  if (!opts.message.trim()) throw new Error('commit message must not be empty')
+  if (opts.sessionId && /[\r\n]/.test(opts.sessionId)) throw new Error('sessionId must be a single line')
   for (const write of writes) {
     safeRepoPath(write.path)
     if (isSecretShapedPath(write.path)) {
@@ -357,23 +484,120 @@ export async function applySessionWrite(
   return await withWorkspaceLock(repo, async () => {
     await ensureWorkspace(repo)
     const root = realpathSync.native(repo)
-    for (const write of writes) {
-      const target = join(repo, write.path)
+    // Pre-flight every target before touching disk: a symlink, reserved, or
+    // escaping path anywhere in the batch must fail the whole batch with
+    // nothing written, instead of leaving earlier files behind (#426).
+    const seenTargets = new Set<string>()
+    const targets: BatchTarget[] = writes.map((write) => {
+      const target = join(root, write.path)
+      if (seenTargets.has(target)) {
+        throw new Error(`duplicate write target in batch: ${JSON.stringify(write.path)}`)
+      }
+      seenTargets.add(target)
+      if (isRecoveryArtifact(write.path)) {
+        throw new Error(`refusing recovery-artifact write target: ${JSON.stringify(write.path)}`)
+      }
       assertAllowedTarget(root, canonicalTarget(root, target), write.path)
-      const parent = dirname(target)
-      mkdirSync(parent, { recursive: true })
-      // Re-resolve after mkdir and before the write; the canonical relative path
-      // also catches Windows short aliases such as GIT~1 -> .git.
-      const resolvedParent = realpathSync.native(parent)
-      assertAllowedTarget(root, resolve(resolvedParent, basename(target)), write.path)
+      parentChainIsLinkFree(root, dirname(target), write.path)
       // lstat, not existsSync: a broken symlink must still be detected
       const stat = lstatSync(target, { throwIfNoEntry: false })
       if (stat?.isSymbolicLink()) {
         throw new Error(`refusing to write through symlink: ${JSON.stringify(write.path)}`)
       }
-      writeFileSync(target, write.content, 'utf8')
+      return {
+        relPath: write.path,
+        target,
+        staged: null,
+        backup: null,
+        mode: null,
+        createdDirs: [],
+        existed: stat !== undefined,
+        published: false,
+      }
+    })
+    // Snapshot each existing target so a publish failure below can restore it
+    // exactly; targets that did not exist are recorded for removal instead.
+    // Inside the same try as staging: a snapshot failure must not orphan the
+    // backups already taken on earlier targets (#426).
+    try {
+      for (const entry of targets) {
+        const stat = lstatSync(entry.target, { throwIfNoEntry: false })
+        if (stat) {
+          const backup = tempSiblingPath(entry.target)
+          try {
+            copyFileSync(entry.target, backup)
+          } catch (err) {
+            // remove the partial snapshot here: it is registered nowhere
+            // yet, and registering it would let rollback rename partial
+            // content over the target
+            rmSync(backup, { force: true })
+            throw err
+          }
+          entry.backup = backup
+          entry.mode = statSync(entry.target).mode
+        }
+      }
+      // Stage every file beside its target first, then rename into place: a
+      // staging failure leaves the tree untouched, and a rename failure rolls
+      // back the targets already published (#426).
+      for (const [index, write] of writes.entries()) {
+        const entry = targets[index]
+        const parent = dirname(entry.target)
+        const missing: string[] = []
+        let cursor = parent
+        while (!existsSync(cursor)) {
+          missing.push(cursor)
+          const up = dirname(cursor)
+          if (up === cursor) break
+          cursor = up
+        }
+        if (missing.length > 0) {
+          mkdirSync(parent, { recursive: true })
+          entry.createdDirs = missing
+        }
+        assertAllowedTarget(root, canonicalTarget(root, entry.target), entry.relPath)
+        const resolvedParent = realpathSync.native(parent)
+        assertAllowedTarget(root, resolve(resolvedParent, basename(entry.target)), entry.relPath)
+        const staged = tempSiblingPath(entry.target)
+        // register before writing: a partial write that throws must leave a
+        // path rollback can remove, not an orphan artifact (#426 review)
+        entry.staged = staged
+        writeFileSync(staged, write.content, { encoding: 'utf8', mode: (entry.mode ?? 0o666) & 0o777 })
+        if (entry.mode !== null) chmodSync(staged, entry.mode)
+      }
+      for (const entry of targets) {
+        if (entry.staged) renameSync(entry.staged, entry.target)
+        entry.staged = null
+        entry.published = true
+      }
+    } catch (err) {
+      rollbackBatch(targets)
+      throw err
     }
-    return await commitAll(repo, opts)
+    // Rollback protects only up to a successful commit: once commitAll
+    // returns a SHA the batch is history, and removing the backups is
+    // best-effort cleanup — a failure there must never roll back committed
+    // files nor mask the SHA (#426 review).
+    let sha: string
+    try {
+      sha = await commitAll(repo, opts)
+    } catch (err) {
+      // commitAll may have staged part of the batch before failing; drop
+      // the index back to HEAD so a failed batch leaves no staged trace
+      // (unrelated pre-staged entries are lost only in that same failure
+      // window — commitAll already rewrites the index on its next run)
+      await resetIndexToHead(repo)
+      rollbackBatch(targets)
+      throw err
+    }
+    for (const entry of targets) {
+      try {
+        if (entry.backup) rmSync(entry.backup, { force: true })
+      } catch {
+        // an orphaned backup is gitignored (*.atlas-tmp-*); the commit stands
+      }
+    }
+    return sha
   })
 }
 
