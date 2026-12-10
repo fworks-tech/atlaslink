@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -634,6 +634,52 @@ test('applySessionWrite fails cleanly when a batch target is a directory', async
     assert.equal(readFileSync(join(repo, 'first.md'), 'utf8'), 'before')
     assert.equal(sh(repo, ['status', '--porcelain']), '')
     assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rollback never deletes an unsnapshotted existing file', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    // the directory target fails its snapshot; the file target listed after
+    // it was never snapshotted, so rollback must leave it exactly as it was
+    mkdirSync(join(repo, 'adir'))
+    writeFileSync(join(repo, 'keep.md'), 'precious')
+    await commitAll(repo, { message: 'seed keep', sessionId: 'ses-seed' })
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'adir', content: 'cannot land on a directory' },
+          { path: 'keep.md', content: 'overwritten' },
+        ],
+        { message: 'batch', sessionId: 'ses-guard' }
+      )
+    )
+    assert.equal(readFileSync(join(repo, 'keep.md'), 'utf8'), 'precious')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite preserves the executable bit on update', async () => {
+  if (process.platform === 'win32') return
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'run.sh'), '#!/bin/sh\necho v1\n')
+    chmodSync(join(repo, 'run.sh'), 0o755)
+    await commitAll(repo, { message: 'seed script', sessionId: 'ses-seed' })
+    await applySessionWrite(repo, [{ path: 'run.sh', content: '#!/bin/sh\necho v2\n' }], {
+      message: 'update script',
+      sessionId: 'ses-upd',
+    })
+    assert.equal(readFileSync(join(repo, 'run.sh'), 'utf8'), '#!/bin/sh\necho v2\n')
+    assert.equal(statSync(join(repo, 'run.sh')).mode & 0o777, 0o755)
   } finally {
     rmSync(repo, { recursive: true, force: true })
   }

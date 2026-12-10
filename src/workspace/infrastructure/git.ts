@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -367,6 +367,10 @@ interface BatchTarget {
   mode: number | null
   /** Parent directories the batch created (deepest first) for cleanup. */
   createdDirs: string[]
+  /** True when the target existed before the batch (snapshot taken or attempted). */
+  existed: boolean
+  /** True once this target's staged content has been renamed into place. */
+  published: boolean
 }
 
 /** Restores every touched target to its pre-batch state; best-effort per file. */
@@ -377,7 +381,11 @@ function rollbackBatch(targets: BatchTarget[]): void {
         // rename over (not copy onto) so no symlink at the target can redirect the restore
         renameSync(entry.backup, entry.target)
         if (entry.mode !== null) chmodSync(entry.target, entry.mode)
-      } else {
+      } else if (entry.published && !entry.existed) {
+        // the batch created this file: remove it. A target that existed but
+        // has no backup (snapshot failed before it, or never reached) is
+        // left untouched — deleting it would destroy content the batch
+        // never owned (#426 review).
         rmSync(entry.target, { force: true })
       }
     } catch {
@@ -392,7 +400,9 @@ function rollbackBatch(targets: BatchTarget[]): void {
   for (const entry of targets) {
     for (const dir of entry.createdDirs) {
       try {
-        rmSync(dir, { recursive: true, force: true })
+        // non-recursive on purpose: a file added externally while the batch
+        // was in flight must survive; ENOTEMPTY keeps the directory (#426 review)
+        rmdirSync(dir)
       } catch {
         // best effort: a directory that gained content is kept, not emptied
       }
@@ -446,7 +456,16 @@ export async function applySessionWrite(
       if (stat?.isSymbolicLink()) {
         throw new Error(`refusing to write through symlink: ${JSON.stringify(write.path)}`)
       }
-      return { relPath: write.path, target, staged: null, backup: null, mode: null, createdDirs: [] }
+      return {
+        relPath: write.path,
+        target,
+        staged: null,
+        backup: null,
+        mode: null,
+        createdDirs: [],
+        existed: lstatSync(target, { throwIfNoEntry: false }) !== undefined,
+        published: false,
+      }
     })
     // Snapshot each existing target so a publish failure below can restore it
     // exactly; targets that did not exist are recorded for removal instead.
@@ -485,26 +504,37 @@ export async function applySessionWrite(
         assertAllowedTarget(root, resolve(resolvedParent, basename(entry.target)), entry.relPath)
         const staged = `${entry.target}.atlas-tmp-${randomUUID()}`
         writeFileSync(staged, write.content, 'utf8')
+        if (entry.mode !== null) chmodSync(staged, entry.mode)
         entry.staged = staged
       }
       for (const entry of targets) {
         if (entry.staged) renameSync(entry.staged, entry.target)
         entry.staged = null
+        entry.published = true
       }
     } catch (err) {
       rollbackBatch(targets)
       throw err
     }
+    // Rollback protects only up to a successful commit: once commitAll
+    // returns a SHA the batch is history, and removing the backups is
+    // best-effort cleanup — a failure there must never roll back committed
+    // files nor mask the SHA (#426 review).
+    let sha: string
     try {
-      const sha = await commitAll(repo, opts)
-      for (const entry of targets) {
-        if (entry.backup) rmSync(entry.backup, { force: true })
-      }
-      return sha
+      sha = await commitAll(repo, opts)
     } catch (err) {
       rollbackBatch(targets)
       throw err
     }
+    for (const entry of targets) {
+      try {
+        if (entry.backup) rmSync(entry.backup, { force: true })
+      } catch {
+        // an orphaned backup is gitignored (*.atlas-tmp-*); the commit stands
+      }
+    }
+    return sha
   })
 }
 
