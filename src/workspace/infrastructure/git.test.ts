@@ -612,6 +612,33 @@ test('applySessionWrite preserves unrelated dirt when a batch fails', async () =
   }
 })
 
+test('applySessionWrite fails cleanly when a batch target is a directory', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'first.md'), 'before')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    mkdirSync(join(repo, 'adir'))
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'first.md', content: 'after' },
+          { path: 'adir', content: 'cannot land on a directory' },
+        ],
+        { message: 'batch', sessionId: 'ses-dir' }
+      )
+    )
+    // the snapshot/staging failure left nothing behind: no overwritten
+    // content, no orphaned .atlas-tmp entries, no new commit
+    assert.equal(readFileSync(join(repo, 'first.md'), 'utf8'), 'before')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test('applySessionWrite retry after failure publishes the batch exactly once', async () => {
   const repo = tempWorkspace()
   try {

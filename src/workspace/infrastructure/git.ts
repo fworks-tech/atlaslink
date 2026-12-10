@@ -233,7 +233,7 @@ async function hasHead(repo: string): Promise<boolean> {
 }
 
 /** Credential patterns seeded as the workspace's .gitignore — keeps secrets out of every commit path (#301 review). */
-const GITIGNORE_SEED = [...SECRET_GLOBS, '.agenthood/', ''].join('\n')
+const GITIGNORE_SEED = [...SECRET_GLOBS, '.agenthood/', '*.atlas-tmp-*', ''].join('\n')
 
 async function stagedPaths(repo: string): Promise<string[]> {
   return (await git(repo, ['diff', '--cached', '--name-only', '-z'], { raw: true })).split('\0').filter(Boolean)
@@ -284,7 +284,7 @@ export async function ensureWorkspace(repo: string): Promise<void> {
     else {
       const current = readFileSync(gitignore, 'utf8')
       const lines = new Set(current.split(/\r?\n/))
-      const missing = [...SECRET_GLOBS, '.agenthood/'].filter((pattern) => !lines.has(pattern))
+      const missing = [...SECRET_GLOBS, '.agenthood/', '*.atlas-tmp-*'].filter((pattern) => !lines.has(pattern))
       if (missing.length > 0) {
         writeFileSync(gitignore, `${current}${current.endsWith('\n') ? '' : '\n'}${missing.join('\n')}\n`, 'utf8')
       }
@@ -450,16 +450,18 @@ export async function applySessionWrite(
     })
     // Snapshot each existing target so a publish failure below can restore it
     // exactly; targets that did not exist are recorded for removal instead.
-    for (const entry of targets) {
-      const stat = lstatSync(entry.target, { throwIfNoEntry: false })
-      if (stat) {
-        const backup = `${entry.target}.atlas-tmp-${randomUUID()}`
-        copyFileSync(entry.target, backup)
-        entry.backup = backup
-        entry.mode = statSync(entry.target).mode
-      }
-    }
+    // Inside the same try as staging: a snapshot failure must not orphan the
+    // backups already taken on earlier targets (#426).
     try {
+      for (const entry of targets) {
+        const stat = lstatSync(entry.target, { throwIfNoEntry: false })
+        if (stat) {
+          const backup = `${entry.target}.atlas-tmp-${randomUUID()}`
+          copyFileSync(entry.target, backup)
+          entry.backup = backup
+          entry.mode = statSync(entry.target).mode
+        }
+      }
       // Stage every file beside its target first, then rename into place: a
       // staging failure leaves the tree untouched, and a rename failure rolls
       // back the targets already published (#426).
