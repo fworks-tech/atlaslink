@@ -459,11 +459,14 @@ export async function applySessionWrite(
     // nothing written, instead of leaving earlier files behind (#426).
     const seenTargets = new Set<string>()
     const targets: BatchTarget[] = writes.map((write) => {
-      const target = join(repo, write.path)
+      const target = join(root, write.path)
       if (seenTargets.has(target)) {
         throw new Error(`duplicate write target in batch: ${JSON.stringify(write.path)}`)
       }
       seenTargets.add(target)
+      if (isRecoveryArtifact(write.path)) {
+        throw new Error(`refusing recovery-artifact write target: ${JSON.stringify(write.path)}`)
+      }
       assertAllowedTarget(root, canonicalTarget(root, target), write.path)
       parentChainIsLinkFree(root, dirname(target), write.path)
       // lstat, not existsSync: a broken symlink must still be detected
@@ -518,9 +521,11 @@ export async function applySessionWrite(
         const resolvedParent = realpathSync.native(parent)
         assertAllowedTarget(root, resolve(resolvedParent, basename(entry.target)), entry.relPath)
         const staged = tempSiblingPath(entry.target)
+        // register before writing: a partial write that throws must leave a
+        // path rollback can remove, not an orphan artifact (#426 review)
+        entry.staged = staged
         writeFileSync(staged, write.content, { encoding: 'utf8', mode: (entry.mode ?? 0o666) & 0o777 })
         if (entry.mode !== null) chmodSync(staged, entry.mode)
-        entry.staged = staged
       }
       for (const entry of targets) {
         if (entry.staged) renameSync(entry.staged, entry.target)

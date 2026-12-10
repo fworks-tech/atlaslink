@@ -710,6 +710,64 @@ test('commitAll excludes nested-negated recovery artifacts from history', async 
   }
 })
 
+test('applySessionWrite rolls back after publication when finalization fails', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    mkdirSync(join(repo, 'docs'))
+    writeFileSync(join(repo, 'docs', '.gitignore'), '!*\n')
+    writeFileSync(join(repo, 'docs', 'report.md'), 'v1')
+    await commitAll(repo, { message: 'seed docs', sessionId: 'ses-seed' })
+    // plant a committed recovery artifact via plumbing so commitAll's
+    // forbidden-staged guard fails deterministically after publication
+    const junkBlob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'], {
+      input: 'junk',
+      encoding: 'utf8',
+    }).trim()
+    execFileSync('git', ['-C', repo, 'update-index', '--add', '--cacheinfo', `100644,${junkBlob},docs/.atlas-tmp-junk`], { encoding: 'utf8' })
+    const tree = sh(repo, ['write-tree'])
+    const junkCommit = execFileSync('git', ['-C', repo, 'commit-tree', tree, '-p', 'HEAD', '-m', 'plant junk'], { encoding: 'utf8' }).trim()
+    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', junkCommit], { encoding: 'utf8' })
+    execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
+    const headBefore = sh(repo, ['rev-parse', 'HEAD'])
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'docs/report.md', content: 'v2' },
+          { path: 'fresh/new.md', content: 'new' },
+        ],
+        { message: 'batch', sessionId: 'ses-fin' }
+      ),
+      /refusing to stage/
+    )
+    // publication happened, then finalization failed: everything the batch
+    // touched is restored and HEAD did not move
+    assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v1')
+    assert.equal(existsSync(join(repo, 'fresh')), false)
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), headBefore)
+    // remove the planted artifact via plumbing; the retry then succeeds cleanly
+    execFileSync('git', ['-C', repo, 'update-index', '--force-remove', '--', 'docs/.atlas-tmp-junk'], { encoding: 'utf8' })
+    const tree2 = sh(repo, ['write-tree'])
+    const fixCommit = execFileSync('git', ['-C', repo, 'commit-tree', tree2, '-p', 'HEAD', '-m', 'remove junk'], { encoding: 'utf8' }).trim()
+    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', fixCommit], { encoding: 'utf8' })
+    execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
+    const sha = await applySessionWrite(
+      repo,
+      [
+        { path: 'docs/report.md', content: 'v2' },
+        { path: 'fresh/new.md', content: 'new' },
+      ],
+      { message: 'batch', sessionId: 'ses-fin' }
+    )
+    assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v2')
+    assert.equal(readFileSync(join(repo, 'fresh', 'new.md'), 'utf8'), 'new')
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), sha)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
 test('applySessionWrite retry after failure publishes the batch exactly once', async () => {
   const repo = tempWorkspace()
   try {
