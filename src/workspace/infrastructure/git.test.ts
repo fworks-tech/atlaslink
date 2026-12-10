@@ -726,8 +726,12 @@ test('applySessionWrite rolls back after publication when finalization fails', a
     }).trim()
     execFileSync('git', ['-C', repo, 'update-index', '--add', '--cacheinfo', `100644,${junkBlob},docs/.atlas-tmp-junk`], { encoding: 'utf8' })
     const tree = sh(repo, ['write-tree'])
-    const junkCommit = execFileSync('git', ['-C', repo, 'commit-tree', tree, '-p', 'HEAD', '-m', 'plant junk'], { encoding: 'utf8' }).trim()
-    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', junkCommit], { encoding: 'utf8' })
+    const planted = execFileSync(
+      'git',
+      ['-C', repo, '-c', 'user.name=atlaslink', '-c', 'user.email=atlaslink@localhost', 'commit-tree', tree, '-p', 'HEAD', '-m', 'plant junk'],
+      { encoding: 'utf8' }
+    ).trim()
+    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', planted], { encoding: 'utf8' })
     execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
     const headBefore = sh(repo, ['rev-parse', 'HEAD'])
     await assert.rejects(
@@ -749,8 +753,12 @@ test('applySessionWrite rolls back after publication when finalization fails', a
     // remove the planted artifact via plumbing; the retry then succeeds cleanly
     execFileSync('git', ['-C', repo, 'update-index', '--force-remove', '--', 'docs/.atlas-tmp-junk'], { encoding: 'utf8' })
     const tree2 = sh(repo, ['write-tree'])
-    const fixCommit = execFileSync('git', ['-C', repo, 'commit-tree', tree2, '-p', 'HEAD', '-m', 'remove junk'], { encoding: 'utf8' }).trim()
-    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', fixCommit], { encoding: 'utf8' })
+    const cleaned = execFileSync(
+      'git',
+      ['-C', repo, '-c', 'user.name=atlaslink', '-c', 'user.email=atlaslink@localhost', 'commit-tree', tree2, '-p', 'HEAD', '-m', 'remove junk'],
+      { encoding: 'utf8' }
+    ).trim()
+    execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', cleaned], { encoding: 'utf8' })
     execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
     const sha = await applySessionWrite(
       repo,
