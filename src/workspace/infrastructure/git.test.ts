@@ -717,6 +717,7 @@ test('applySessionWrite rolls back after publication when finalization fails', a
     mkdirSync(join(repo, 'docs'))
     writeFileSync(join(repo, 'docs', '.gitignore'), '!*\n')
     writeFileSync(join(repo, 'docs', 'report.md'), 'v1')
+    if (process.platform !== 'win32') chmodSync(join(repo, 'docs', 'report.md'), 0o750)
     await commitAll(repo, { message: 'seed docs', sessionId: 'ses-seed' })
     // plant a committed recovery artifact via plumbing so commitAll's
     // forbidden-staged guard fails deterministically after publication
@@ -748,6 +749,9 @@ test('applySessionWrite rolls back after publication when finalization fails', a
     // publication happened, then finalization failed: everything the batch
     // touched is restored and HEAD did not move
     assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v1')
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(repo, 'docs', 'report.md')).mode & 0o777, 0o750)
+    }
     assert.equal(existsSync(join(repo, 'fresh')), false)
     assert.equal(sh(repo, ['rev-parse', 'HEAD']), headBefore)
     // remove the planted artifact via plumbing; the retry then succeeds cleanly
@@ -760,6 +764,8 @@ test('applySessionWrite rolls back after publication when finalization fails', a
     ).trim()
     execFileSync('git', ['-C', repo, 'update-ref', 'HEAD', cleaned], { encoding: 'utf8' })
     execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { encoding: 'utf8' })
+    // the retry commits exactly the batch — no staged leftovers from the
+    // failed attempt ride along, and the planted artifact stays out
     const sha = await applySessionWrite(
       repo,
       [
@@ -768,8 +774,7 @@ test('applySessionWrite rolls back after publication when finalization fails', a
       ],
       { message: 'batch', sessionId: 'ses-fin' }
     )
-    assert.equal(readFileSync(join(repo, 'docs', 'report.md'), 'utf8'), 'v2')
-    assert.equal(readFileSync(join(repo, 'fresh', 'new.md'), 'utf8'), 'new')
+    assert.equal(sh(repo, ['show', '--name-only', '--format=', 'HEAD']), 'docs/report.md\nfresh/new.md')
     assert.equal(sh(repo, ['rev-parse', 'HEAD']), sha)
   } finally {
     rmSync(repo, { recursive: true, force: true })

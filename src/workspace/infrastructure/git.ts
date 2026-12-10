@@ -248,7 +248,7 @@ function tempSiblingPath(target: string): string {
 }
 
 function isRecoveryArtifact(path: string): boolean {
-  return basename(path).startsWith('.atlas-tmp-')
+  return path.split('/').some((segment) => segment.startsWith('.atlas-tmp-'))
 }
 
 function excludedStagedPath(path: string): boolean {
@@ -353,8 +353,9 @@ function parentChainIsLinkFree(root: string, dir: string, relPath: string): void
   let current = dir
   while (current !== root) {
     const stat = lstatSync(current, { throwIfNoEntry: false })
-    if (!stat) break // missing segment: mkdirSync will create it (no link to cross)
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    // a missing segment ends the walk only when no existing ancestor below
+    // remains unchecked — every existing segment up to root is still checked
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
       throw new Error(`refusing to write outside the workspace: ${JSON.stringify(relPath)}`)
     }
     const parent = dirname(current)
@@ -412,7 +413,10 @@ function rollbackBatch(targets: BatchTarget[]): void {
       // best effort
     }
   }
-  for (const entry of targets) {
+  // reverse target order: a later target's directories may nest inside an
+  // earlier target's (fresh/b after fresh/a), so deepest-first across the
+  // whole batch is only guaranteed when later targets clean up first
+  for (const entry of [...targets].reverse()) {
     for (const dir of entry.createdDirs) {
       try {
         // non-recursive on purpose: a file added externally while the batch
@@ -544,6 +548,11 @@ export async function applySessionWrite(
     try {
       sha = await commitAll(repo, opts)
     } catch (err) {
+      // commitAll may have staged part of the batch before failing; drop
+      // the index back to HEAD so a failed batch leaves no staged trace
+      // (unrelated pre-staged entries are lost only in that same failure
+      // window — commitAll already rewrites the index on its next run)
+      await git(repo, ['reset', '--mixed', 'HEAD']).catch(() => {})
       rollbackBatch(targets)
       throw err
     }
