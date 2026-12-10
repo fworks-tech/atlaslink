@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -329,6 +330,77 @@ export async function commitAll(repo: string, opts: { message: string; sessionId
 }
 
 /**
+ * Every write target's parent directory chain must exist or be creatable
+ * without crossing a symlink — used by the batch pre-flight so a write that
+ * cannot land fails before any file is touched (#426).
+ */
+function parentChainIsLinkFree(root: string, dir: string, relPath: string): void {
+  let current = dir
+  while (current !== root) {
+    const stat = lstatSync(current, { throwIfNoEntry: false })
+    if (!stat) break // missing segment: mkdirSync will create it (no link to cross)
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(`refusing to write outside the workspace: ${JSON.stringify(relPath)}`)
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+}
+
+/**
+ * One target of a write batch: the resolved paths plus what existed before
+ * the batch landed, so a failed publish can restore exactly what it touched
+ * (#426) — files created by the batch are removed, overwritten files are
+ * restored from their snapshot, and unrelated dirt is never in the manifest.
+ */
+interface BatchTarget {
+  /** Workspace-relative path, verbatim from the write. */
+  relPath: string
+  /** Absolute target path (canonical root + relative path). */
+  target: string
+  /** Absolute path of the staged temp file, or null before staging. */
+  staged: string | null
+  /** Pre-batch content snapshot path, or null when the target did not exist. */
+  backup: string | null
+  /** Snapshot of the pre-batch file mode, or null when the target did not exist. */
+  mode: number | null
+  /** Parent directories the batch created (deepest first) for cleanup. */
+  createdDirs: string[]
+}
+
+/** Restores every touched target to its pre-batch state; best-effort per file. */
+function rollbackBatch(targets: BatchTarget[]): void {
+  for (const entry of [...targets].reverse()) {
+    try {
+      if (entry.backup) {
+        // rename over (not copy onto) so no symlink at the target can redirect the restore
+        renameSync(entry.backup, entry.target)
+        if (entry.mode !== null) chmodSync(entry.target, entry.mode)
+      } else {
+        rmSync(entry.target, { force: true })
+      }
+    } catch {
+      // best effort: the original error still propagates to the caller
+    }
+    try {
+      if (entry.staged) rmSync(entry.staged, { force: true })
+    } catch {
+      // best effort
+    }
+  }
+  for (const entry of targets) {
+    for (const dir of entry.createdDirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true })
+      } catch {
+        // best effort: a directory that gained content is kept, not emptied
+      }
+    }
+  }
+}
+
+/**
  * Applies a session's file writes as one locked batch: every file lands in
  * the working tree and the whole batch becomes a single commit carrying the
  * `session: <id>` attribution trailer, so git history and the session event
@@ -357,23 +429,80 @@ export async function applySessionWrite(
   return await withWorkspaceLock(repo, async () => {
     await ensureWorkspace(repo)
     const root = realpathSync.native(repo)
-    for (const write of writes) {
+    // Pre-flight every target before touching disk: a symlink, reserved, or
+    // escaping path anywhere in the batch must fail the whole batch with
+    // nothing written, instead of leaving earlier files behind (#426).
+    const seenTargets = new Set<string>()
+    const targets: BatchTarget[] = writes.map((write) => {
       const target = join(repo, write.path)
+      if (seenTargets.has(target)) {
+        throw new Error(`duplicate write target in batch: ${JSON.stringify(write.path)}`)
+      }
+      seenTargets.add(target)
       assertAllowedTarget(root, canonicalTarget(root, target), write.path)
-      const parent = dirname(target)
-      mkdirSync(parent, { recursive: true })
-      // Re-resolve after mkdir and before the write; the canonical relative path
-      // also catches Windows short aliases such as GIT~1 -> .git.
-      const resolvedParent = realpathSync.native(parent)
-      assertAllowedTarget(root, resolve(resolvedParent, basename(target)), write.path)
+      parentChainIsLinkFree(root, dirname(target), write.path)
       // lstat, not existsSync: a broken symlink must still be detected
       const stat = lstatSync(target, { throwIfNoEntry: false })
       if (stat?.isSymbolicLink()) {
         throw new Error(`refusing to write through symlink: ${JSON.stringify(write.path)}`)
       }
-      writeFileSync(target, write.content, 'utf8')
+      return { relPath: write.path, target, staged: null, backup: null, mode: null, createdDirs: [] }
+    })
+    // Snapshot each existing target so a publish failure below can restore it
+    // exactly; targets that did not exist are recorded for removal instead.
+    for (const entry of targets) {
+      const stat = lstatSync(entry.target, { throwIfNoEntry: false })
+      if (stat) {
+        const backup = `${entry.target}.atlas-tmp-${randomUUID()}`
+        copyFileSync(entry.target, backup)
+        entry.backup = backup
+        entry.mode = statSync(entry.target).mode
+      }
     }
-    return await commitAll(repo, opts)
+    try {
+      // Stage every file beside its target first, then rename into place: a
+      // staging failure leaves the tree untouched, and a rename failure rolls
+      // back the targets already published (#426).
+      for (const [index, write] of writes.entries()) {
+        const entry = targets[index]
+        const parent = dirname(entry.target)
+        const missing: string[] = []
+        let cursor = parent
+        while (!existsSync(cursor)) {
+          missing.push(cursor)
+          const up = dirname(cursor)
+          if (up === cursor) break
+          cursor = up
+        }
+        if (missing.length > 0) {
+          mkdirSync(parent, { recursive: true })
+          entry.createdDirs = missing
+        }
+        assertAllowedTarget(root, canonicalTarget(root, entry.target), entry.relPath)
+        const resolvedParent = realpathSync.native(parent)
+        assertAllowedTarget(root, resolve(resolvedParent, basename(entry.target)), entry.relPath)
+        const staged = `${entry.target}.atlas-tmp-${randomUUID()}`
+        writeFileSync(staged, write.content, 'utf8')
+        entry.staged = staged
+      }
+      for (const entry of targets) {
+        if (entry.staged) renameSync(entry.staged, entry.target)
+        entry.staged = null
+      }
+    } catch (err) {
+      rollbackBatch(targets)
+      throw err
+    }
+    try {
+      const sha = await commitAll(repo, opts)
+      for (const entry of targets) {
+        if (entry.backup) rmSync(entry.backup, { force: true })
+      }
+      return sha
+    } catch (err) {
+      rollbackBatch(targets)
+      throw err
+    }
   })
 }
 

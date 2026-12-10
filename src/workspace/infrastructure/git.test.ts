@@ -539,10 +539,11 @@ test('applySessionWrite rolls back earlier writes when a later file fails', asyn
       /symlink/
     )
     // nothing from the failed batch is visible: the overwrite reverted, the
-    // new file is gone, and the clean tree is exactly the seed commit
+    // new file is gone, and the only untracked entry is the pre-existing
+    // hostile symlink itself, which the batch never owned (#426)
     assert.equal(readFileSync(join(repo, 'keep.md'), 'utf8'), 'original')
     assert.equal(existsSync(join(repo, 'fresh')), false)
-    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['status', '--porcelain']), '?? link.md')
     assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
   } finally {
     rmSync(repo, { recursive: true, force: true })
@@ -602,7 +603,9 @@ test('applySessionWrite preserves unrelated dirt when a batch fails', async () =
     )
     assert.equal(readFileSync(join(repo, 'unrelated.txt'), 'utf8'), 'user work')
     assert.equal(existsSync(join(repo, 'batch-a.md')), false)
-    assert.equal(sh(repo, ['status', '--porcelain']), '?? unrelated.txt')
+    // the only untracked entries are the pre-existing dirt and the hostile
+    // symlink itself — nothing the batch wrote survives
+    assert.equal(sh(repo, ['status', '--porcelain']), '?? link.md\n?? unrelated.txt')
     assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '1')
   } finally {
     rmSync(repo, { recursive: true, force: true })
