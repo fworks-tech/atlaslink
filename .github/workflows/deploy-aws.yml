@@ -51,6 +51,13 @@ jobs:
             git pull --ff-only
             mkdir -p certs
             test -f certs/global-bundle.pem || curl -fsS https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o certs/global-bundle.pem
+            # 20 GB volume on t4g.micro: repeated --build grows the cache
+            # until the disk-full failure of 2026-11-24; prune only when
+            # tight so normal deploys keep their cache
+            if [ "$(df / --output=pcent | tail -1 | tr -d ' %')" -gt 70 ]; then
+              docker builder prune -af
+              docker image prune -f
+            fi
             docker compose -f docker-compose.yml -f docker-compose.aws.yml up -d --build
             docker compose -f docker-compose.yml -f docker-compose.aws.yml up -d --force-recreate caddy
           '
