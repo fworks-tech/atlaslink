@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -514,6 +514,125 @@ test('applySessionWrite refuses credential-shaped paths and .gitignore keeps sec
     writeFileSync(join(repo, '.env'), 'KEY=1')
     await commitAll(repo, { message: 'stray dirt', sessionId: 'ses-s' })
     assert.deepEqual(await listAt(repo, 'HEAD'), ['.gitignore'])
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite rolls back earlier writes when a later file fails', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'keep.md'), 'original')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    symlinkSync(join(repo, 'nowhere.md'), join(repo, 'link.md'))
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'keep.md', content: 'overwritten' },
+          { path: 'fresh/nested.md', content: 'new file' },
+          { path: 'link.md', content: 'hijack' },
+        ],
+        { message: 'batch', sessionId: 'ses-batch' }
+      ),
+      /symlink/
+    )
+    // nothing from the failed batch is visible: the overwrite reverted, the
+    // new file is gone, and the clean tree is exactly the seed commit
+    assert.equal(readFileSync(join(repo, 'keep.md'), 'utf8'), 'original')
+    assert.equal(existsSync(join(repo, 'fresh')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite leaves no partial batch when staging fails mid-commit', async () => {
+  if (process.platform === 'win32') return
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'seed.md'), 'seed')
+    await commitAll(repo, { message: 'seed', sessionId: 'ses-seed' })
+    // a read-only new directory makes the publish rename fail after the
+    // first target has already been renamed, forcing the rollback path
+    const freshParent = join(repo, 'fresh')
+    mkdirSync(freshParent)
+    chmodSync(freshParent, 0o555)
+    try {
+      await assert.rejects(
+        applySessionWrite(
+          repo,
+          [
+            { path: 'first.md', content: 'first' },
+            { path: 'fresh/second.md', content: 'second' },
+          ],
+          { message: 'batch', sessionId: 'ses-batch' }
+        )
+      )
+    } finally {
+      chmodSync(freshParent, 0o755)
+    }
+    assert.equal(existsSync(join(repo, 'first.md')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite preserves unrelated dirt when a batch fails', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    writeFileSync(join(repo, 'unrelated.txt'), 'user work')
+    symlinkSync(join(repo, 'nowhere.md'), join(repo, 'link.md'))
+    await assert.rejects(
+      applySessionWrite(
+        repo,
+        [
+          { path: 'batch-a.md', content: 'a' },
+          { path: 'link.md', content: 'hijack' },
+        ],
+        { message: 'batch', sessionId: 'ses-batch' }
+      ),
+      /symlink/
+    )
+    assert.equal(readFileSync(join(repo, 'unrelated.txt'), 'utf8'), 'user work')
+    assert.equal(existsSync(join(repo, 'batch-a.md')), false)
+    assert.equal(sh(repo, ['status', '--porcelain']), '?? unrelated.txt')
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '1')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('applySessionWrite retry after failure publishes the batch exactly once', async () => {
+  const repo = tempWorkspace()
+  try {
+    await ensureWorkspace(repo)
+    symlinkSync(join(repo, 'nowhere.md'), join(repo, 'link.md'))
+    const batch = [
+      { path: 'one.md', content: 'one' },
+      { path: 'two.md', content: 'two' },
+    ]
+    await assert.rejects(
+      // first attempt dies on the symlink target appended after the real batch
+      applySessionWrite(repo, [...batch, { path: 'link.md', content: 'hijack' }], {
+        message: 'apply 2 file(s)',
+        sessionId: 'ses-r',
+      }),
+      /symlink/
+    )
+    const sha = await applySessionWrite(repo, batch, { message: 'apply 2 file(s)', sessionId: 'ses-r' })
+    assert.equal(readFileSync(join(repo, 'one.md'), 'utf8'), 'one')
+    assert.equal(readFileSync(join(repo, 'two.md'), 'utf8'), 'two')
+    assert.match(sh(repo, ['log', '-1', '--format=%B']), /session: ses-r/)
+    assert.equal(sh(repo, ['rev-parse', 'HEAD']), sha)
+    assert.equal(sh(repo, ['rev-list', '--count', 'HEAD']), '2')
+    assert.equal(sh(repo, ['status', '--porcelain']), '')
   } finally {
     rmSync(repo, { recursive: true, force: true })
   }
