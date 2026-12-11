@@ -79,3 +79,48 @@ test('mirror retry re-reads the aggregate before applying a guarded fallback', a
   assert.equal(attempts, 1)
   assert.equal((await backend.get('ses-1'))!.task.prompt, 'accepted steer')
 })
+
+test('failure mirror replay is idempotent and does not duplicate the error turn', async () => {
+  const backend = new SessionStore()
+  await queuedSession(backend)
+
+  const failed = (at: string, error: string) => ({
+    backend,
+    sessionId: 'ses-1',
+    tenantId: 'default',
+    delta: { type: 'session.failed' as const, correlationId: 'cor-1', at, error },
+    retry: true,
+  })
+  await mirrorSessionDelta(failed('2026-01-01T00:00:01.000Z', 'dispatch read failed'))
+  await mirrorSessionDelta(failed('2026-01-01T00:00:02.000Z', 'dispatch read failed again'))
+
+  const session = (await backend.get('ses-1'))!
+  assert.equal(session.status, 'failed')
+  assert.equal(session.error, 'dispatch read failed')
+  assert.equal(session.interaction.filter((turn) => turn.content.startsWith('Error:')).length, 1)
+})
+
+test('failure mirror never overwrites an already terminal aggregate', async () => {
+  const backend = new SessionStore()
+  await queuedSession(backend)
+  await backend.append({
+    type: 'session.succeeded',
+    sessionId: 'ses-1',
+    correlationId: 'cor-1',
+    at: '2026-01-01T00:00:01.000Z',
+    output: 'done',
+  })
+
+  await mirrorSessionDelta({
+    backend,
+    sessionId: 'ses-1',
+    tenantId: 'default',
+    delta: { type: 'session.failed', correlationId: 'cor-1', at: '2026-01-01T00:00:02.000Z', error: 'late failure' },
+    retry: true,
+  })
+
+  const session = (await backend.get('ses-1'))!
+  assert.equal(session.status, 'succeeded')
+  assert.equal(session.error, undefined)
+  assert.equal(session.interaction.filter((turn) => turn.content.startsWith('Error:')).length, 0)
+})
