@@ -198,6 +198,13 @@ test('the next successful dispatch drains journaled failures from the outage', a
     await h.runner.run('ses-2')
 
     assert.equal(h.registry.get('ses-2')!.status, 'succeeded')
+    // dispatch triggers the drain without awaiting it (a stuck replay must
+    // never block the serial queue), so poll until it lands
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      if ((await h.backend.get('ses-1'))?.status === 'failed' && h.journal.list().length === 0) break
+      await new Promise((r) => setTimeout(r, 10))
+    }
     assert.equal((await h.backend.get('ses-1'))!.status, 'failed')
     assert.equal(h.journal.list().length, 0)
   } finally {

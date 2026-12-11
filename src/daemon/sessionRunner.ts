@@ -195,9 +195,14 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
         }
       }
     }
-    // a successful seed read proves the store is back: drain failures
-    // journaled during the outage before dispatching this session (#429)
-    if (session.persisted && seed) await reconcile()
+    // a successful seed read proves the store is back: trigger a drain of
+    // failures journaled during the outage, but never await it here — a
+    // replay waiting on a store lock must not block this dispatch or the
+    // serial queue behind it (#440 review). The serialized drain retains
+    // entries on failure and the next dispatch/boot retries them.
+    if (session.persisted && seed) {
+      void reconcile().catch((err) => logger.error('dispatch failure reconcile failed', { sessionId, error: msg(err) }))
+    }
     // Mirror lifecycle into the store so GET /tasks read the live aggregate.
     // /runs-created sessions live only in the registry — the store stays the
     // /tasks surface, so a missing aggregate is skipped, not invented. A

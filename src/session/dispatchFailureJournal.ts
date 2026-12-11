@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { syncDirectory } from './tenantMigrationJournal'
@@ -49,11 +49,14 @@ export class DispatchFailureJournal {
 
   record(entry: Omit<DispatchFailure, 'version' | 'recordedAt'> & { recordedAt?: string }): void {
     if (!SESSION_ID.test(entry.sessionId)) throw new Error(`invalid session id for dispatch failure journal: ${entry.sessionId}`)
+    // create the journal dir and sync the parent of every newly created
+    // ancestor (topmost first): a new directory entry is only durable
+    // once its parent is synced, and a host crash must not lose
+    // dispatch-failures/ itself after record() returned success
+    const missing: string[] = []
+    for (let dir = this.dir; !existsSync(dir); dir = dirname(dir)) missing.push(dir)
     mkdirSync(this.dir, { recursive: true })
-    // a new directory entry is only durable once its parent is synced;
-    // without this a host crash could lose dispatch-failures/ itself
-    // even though record() returned success
-    syncDirectory(dirname(this.dir))
+    for (const dir of missing.reverse()) syncDirectory(dirname(dir))
     const path = join(this.dir, `${entry.sessionId}.json`)
     const failure: DispatchFailure = {
       version: 1,
