@@ -102,6 +102,52 @@ test('hydrateForResume consumes the row but keeps the live checkpoint for the ru
   assert.equal(resumed.load('cor-1')?.step, 3)
 })
 
+test('hydrate loads the checkpoint without consuming the durable row', async () => {
+  const backend = new SessionStore()
+  const parked = new AtlasCheckpointStore(backend)
+  parked.save(checkpoint('cor-1', 3))
+  await parked.persist('cor-1', 'ses-1')
+
+  const store = new AtlasCheckpointStore(backend)
+  assert.equal(await store.hydrate('cor-1'), true)
+  assert.equal(store.load('cor-1')?.step, 3)
+  assert.notEqual(await backend.loadCheckpoint('cor-1'), null)
+})
+
+test('consume deletes the durable row but keeps the live checkpoint', async () => {
+  const backend = new SessionStore()
+  const parked = new AtlasCheckpointStore(backend)
+  parked.save(checkpoint('cor-1', 3))
+  await parked.persist('cor-1', 'ses-1')
+
+  const store = new AtlasCheckpointStore(backend)
+  assert.equal(await store.hydrate('cor-1'), true)
+  assert.equal(await store.consume('cor-1'), true)
+  assert.equal(await backend.loadCheckpoint('cor-1'), null)
+  assert.equal(store.load('cor-1')?.step, 3)
+})
+
+test('consume keeps the live checkpoint when the row delete fails', async () => {
+  class FlakyDeleteStore extends SessionStore {
+    failDelete = false
+    override async deleteCheckpoint(id: string): Promise<void> {
+      if (this.failDelete) throw new Error('delete failed')
+      return super.deleteCheckpoint(id)
+    }
+  }
+  const backend = new FlakyDeleteStore()
+  const parked = new AtlasCheckpointStore(backend)
+  parked.save(checkpoint('cor-1', 3))
+  await parked.persist('cor-1', 'ses-1')
+
+  const store = new AtlasCheckpointStore(backend)
+  assert.equal(await store.hydrate('cor-1'), true)
+  backend.failDelete = true
+  assert.equal(await store.consume('cor-1'), false)
+  assert.equal(store.load('cor-1')?.step, 3)
+  assert.notEqual(await backend.loadCheckpoint('cor-1'), null)
+})
+
 test('drop clears the mirror and the row', async () => {
   const backend = new SessionStore()
   const store = new AtlasCheckpointStore(backend)

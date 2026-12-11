@@ -140,6 +140,9 @@ export class SessionQueue {
       status,
       at: new Date().toISOString(),
       ...(session.tenantId !== undefined ? { tenantId: session.tenantId } : {}),
+      // the failure reason rides the terminal envelope so the NDJSON log
+      // stays attributable even before the store mirror lands (#429)
+      ...(status === SessionStatus.FAILED && session.error ? { error: session.error } : {}),
     }
     this.broadcaster.emit(envelope)
   }
@@ -161,6 +164,7 @@ export interface SessionSnapshot {
   task: { member: string }
   status: string
   tenantId?: string
+  error?: string
 }
 
 export default SessionQueue

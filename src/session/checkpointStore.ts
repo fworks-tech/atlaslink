@@ -122,16 +122,30 @@ export class AtlasCheckpointStore implements CheckpointStore {
     return true
   }
 
-  async hydrateForResume(id: string): Promise<boolean> {
-    if (!(await this.hydrate(id))) return false
+  /**
+   * Consume the durable row for an already-hydrated checkpoint: the live
+   * mirror stays for the runner, the row goes away so the same resume can
+   * never replay. Split from hydrate so callers can finish workspace setup
+   * first — consuming before setup succeeds would lose the checkpoint with
+   * no replay possible (#429). On delete failure the live mirror is kept
+   * and false is returned.
+   */
+  async consume(id: string): Promise<boolean> {
+    if (!this.#live.has(id)) return false
     this.channel.forget(id)
     try {
       await this.backend.deleteCheckpoint(id)
       return true
     } catch {
-      this.#live.delete(id)
       return false
     }
+  }
+
+  async hydrateForResume(id: string): Promise<boolean> {
+    if (!(await this.hydrate(id))) return false
+    const consumed = await this.consume(id)
+    if (!consumed) this.#live.delete(id)
+    return consumed
   }
 
   async drop(id: string): Promise<void> {

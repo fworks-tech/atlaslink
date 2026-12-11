@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
-import { availableProviders, loadDaemonConfig, resolveSessionConfig, type ProviderChoice } from './config'
+import { availableProviders, loadDaemonConfig, type ProviderChoice } from './config'
 import type { DaemonConfig } from './config'
 import { validateConfig, MissingApiKeyError } from './daemon/contextFactory'
 import { TaskRegistry, msg } from './tasks/taskRegistry'
@@ -11,7 +11,6 @@ import { log as logger } from './log'
 import { isKnownMember } from './members'
 import { runSession } from './daemon/runTask'
 import { prepareSessionRoot } from './daemon/sessionSandbox'
-import { finalizeWorkspace } from './daemon/sessionWrites'
 import { workspaceRootFor } from './workspace'
 import { EventLogStore } from './bridge/EventLogStore'
 import { EventBroadcaster } from './bridge/EventBroadcaster'
@@ -19,16 +18,13 @@ import { SessionQueue } from './bridge/SessionQueue'
 import { SseHandler } from './bridge/sseEndpoint'
 import { createSessionBackend, backendForTenant, DEFAULT_TENANT_ID } from './session/backendFactory'
 import { resolveTenantIdFromAuth } from './session/tenant'
-import { costUsageOf } from './session/costUsage'
 import { PostgresBackend } from './session/postgresBackend'
 import { SessionStore } from './session/sessionStore'
-import { AtlasCheckpointStore, checkpointIdFor } from './session/checkpointStore'
-import type { SessionBackend } from './session/sessionBackend'
-import type { Session as AggregateSession, SessionDelta, AskHumanQuestion } from './session/types'
-import type { BridgeEnvelope } from './bridge/EventLogStore'
-import { mirrorSessionDelta } from './session/mirror'
+import { createSessionRunner } from './daemon/sessionRunner'
 import { registerTaskRoutes } from './api/tasks'
-import { foldReplyPrompt, withQueuedSteerLock } from './api/sessionActions'
+import type { SessionBackend } from './session/sessionBackend'
+
+export { asAskHumanQuestion } from './daemon/sessionRunner'
 import { registerCostRoutes } from './api/cost'
 import { registerProjectRoutes } from './api/projects'
 import { registerAgentRoutes } from './api/agents'
@@ -49,42 +45,8 @@ import websocket from '@fastify/websocket'
 import cors from '@fastify/cors'
 import type { LLMConfig } from 'agenthood/dist/llm/types.js'
 import type { RunEvent } from 'agenthood/dist/core/RunEventBus.js'
-import { ASK_HUMAN_MAX_CONTEXT_LENGTH, ASK_HUMAN_MAX_QUESTION_LENGTH } from 'agenthood/dist/tools/human/AskHumanTool.js'
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
-
-/** Member-level RunEvents mirrored into the durable store as `member.event`,
- * so past/failed sessions keep their inspector artifacts after the live
- * stream is gone. `run.*` lifecycle types stay out — the session.* mirrors
- * already carry those. */
-const MEMBER_EVENT_TYPES: ReadonlySet<RunEvent['type']> = new Set([
-  'reasoning',
-  'tool.called',
-  'tool.result',
-  'tool.approval',
-  'tool.denied',
-  'decision.recorded',
-  'provenance.recorded',
-])
-
-/**
- * The runner hands us `unknown` (custom AppLike fakes, future runners) — a
- * malformed question mirrors without it rather than crashing the seam or
- * storing an unusable payload the projection would choke on. Caps are the
- * agenthood tool schema limits, imported so a compromised runner cannot park
- * an unbounded question that is stored raw and fanned out on SSE.
- */
-export function asAskHumanQuestion(value: unknown): AskHumanQuestion | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const { question, context } = value as { question?: unknown; context?: unknown }
-  if (typeof question !== 'string' || question.length === 0 || question.length > ASK_HUMAN_MAX_QUESTION_LENGTH) {
-    return undefined
-  }
-  if (context !== undefined && (typeof context !== 'string' || context.length > ASK_HUMAN_MAX_CONTEXT_LENGTH)) {
-    return undefined
-  }
-  return value as AskHumanQuestion
-}
 
 function parseArgs(argv: string[]): { runMode: boolean; member?: string; task?: string } {
   let runMode = false
@@ -407,216 +369,22 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
   const log = await EventLogStore.open(config.dataDir, { maxBytes: 10 * 1024 * 1024 })
   const broadcaster = new EventBroadcaster(log)
   const sse = new SseHandler(log, broadcaster)
+  const runner = createSessionRunner({
+    registry,
+    backend,
+    broadcaster,
+    dataDir: log.dataDir,
+    agenthoodConfig: config.agenthood,
+  })
+  // drain dispatch failures journaled before a restart/outage (#429);
+  // fire-and-forget so a pending store lock can never block startup —
+  // reconcile() is serialized and also runs on the next dispatch
+  void runner.reconcile().catch((err) => logger.error('dispatch failure reconcile failed at boot', { error: msg(err) }))
   const queue = new SessionQueue({
     broadcaster,
     registry,
-    runner: async (sessionId) => {
-       const session = registry.get(sessionId)!
-       // The registry carries the server-stamped tenant even when /runs has no
-       // aggregate yet; every store operation below stays in that tenant.
-       const tenantId = session.tenantId ?? DEFAULT_TENANT_ID
-       const runBackend = backendForTenant(backend, tenantId)
-       const checkpoints = new AtlasCheckpointStore(runBackend)
-       let seed: AggregateSession | null = null
-       if (session.persisted) {
-         for (let attempt = 0; attempt < 2; attempt++) {
-           try {
-             seed = await runBackend.get(sessionId)
-             if (!seed) throw new Error('persisted session aggregate is missing')
-             break
-           } catch (err) {
-             if (attempt === 1) {
-               registry.failSetup(session.id, { error: msg(err) })
-               logger.error('session aggregate read failed', { sessionId, error: msg(err) })
-               return
-             }
-           }
-         }
-       }
-       // Mirror lifecycle into the store so GET /tasks read the live aggregate.
-       // /runs-created sessions live only in the registry — the store stays the
-       // /tasks surface, so a missing aggregate is skipped, not invented. A
-       // cancelled aggregate is final: never overwrite it with the run outcome.
-       const mirror = async (
-         delta: SessionDelta,
-         opts?: { retry?: boolean; guard?: (current: AggregateSession) => boolean }
-       ): Promise<void> => {
-         await mirrorSessionDelta({ backend: runBackend, sessionId, tenantId, delta, ...opts })
-       }
-        const at = (): string => new Date().toISOString()
-        // checkpoint rows are consume-once: the follow-up hydrates the
-        // parked run's history, then the row is dropped so a stale resume
-        // can never replay twice; the follow-up persists its own row on park
-        const dropCheckpoint = (correlationId: string): Promise<void> =>
-          checkpoints.drop(checkpointIdFor(correlationId)).catch(() => undefined)
-        // member.event mirrors serialize on this chain (each does a CAS
-        // read-modify-write, so concurrent mirrors would conflict-drop each
-        // other) and are drained before the terminal mirrors below — a
-        // pending member mirror must never race a session.succeeded/failed
-        // commit, whose conflict the mirror helper silently drops
-        let memberMirror = Promise.resolve()
-        const costBackend = runBackend
-        const costFallbackDay = seed?.createdAt
-        const dispatching = await withQueuedSteerLock(sessionId, async () => registry.beginDispatch(sessionId))
-        if (!dispatching) return
-        let resume: typeof session.resume
-        try {
-          const requestedResume = session.resume
-          if (requestedResume) {
-            const followup = await runBackend.get(sessionId)
-            if (!followup?.resumeOf) throw new Error('resume follow-up aggregate is missing')
-            const original = await runBackend.get(followup.resumeOf)
-            if (!original) throw new Error('resume original aggregate is missing')
-            resume = session.resume
-            if (resume) {
-              const fallbackPrompt = foldReplyPrompt(
-                original.task.prompt,
-                original.question?.question ?? '',
-                original.question?.context,
-                resume.reply
-              )
-              // hydrateForResume keeps the live mirror for runSession and consumes
-              // only the durable row, so a stale resume cannot replay the same work.
-              const hydrated = await checkpoints.hydrateForResume(resume.checkpointId).catch(() => false)
-              if (session.resume?.checkpointId !== resume.checkpointId) {
-                await checkpoints.drop(requestedResume.checkpointId).catch(() => undefined)
-                resume = undefined
-              } else if (!hydrated) {
-                logger.info('resume checkpoint gone; follow-up runs fresh', { sessionId, checkpointId: resume.checkpointId })
-                session.task.prompt = fallbackPrompt
-                await mirror(
-                  { type: 'session.steer', correlationId: session.correlationId, at: at(), message: fallbackPrompt },
-                  { retry: true, guard: (current) => current.status === 'queued' && current.task.prompt === followup.task.prompt }
-                )
-                resume = undefined
-              }
-            } else {
-              await checkpoints.drop(requestedResume.checkpointId).catch(() => undefined)
-            }
-          }
-          await mirror({ type: 'session.running', correlationId: session.correlationId, at: at() })
-          if (resume && session.resume?.checkpointId !== resume.checkpointId) {
-            await checkpoints.drop(resume.checkpointId).catch(() => undefined)
-            resume = undefined
-          }
-          const projectRoot = await prepareSessionRoot({
-            dataDir: log.dataDir,
-            tenantId,
-            projectId: seed?.projectId,
-            sessionId,
-            tracePath: resolve(process.cwd(), '.agenthood', 'traces', 'traces.ndjson'),
-          }).catch((err) => {
-            logger.error('session sandbox setup failed', { sessionId, error: msg(err) })
-            registry.failSetup(session.id, { error: `session sandbox setup failed: ${msg(err)}` })
-            return undefined
-          })
-          if (!projectRoot) throw new Error('session sandbox setup failed')
-          await runSession({
-            registry,
-            session,
-            projectRoot,
-            hostWrites: seed?.projectId !== undefined,
-            // custom agents execute as their base member — the persona already
-            // rides the stored prompt, so the registry/store keep the custom
-            // name for display while the runtime sees a canonical member.
-            // A throwing lookup fails the run loudly; falling back to the
-            // custom name would only misreport an infra failure as unknown member.
-            resolveMember: async (name) => (await costBackend.getAgent(name))?.baseMember ?? name,
-            config: resolveSessionConfig(config.agenthood, session.task),
-            onEvent: (event: RunEvent) => {
-              broadcaster.emit({ eventId: 0, ...event, tenantId })
-              // fire-and-forget on a serialized chain: the live run is never
-              // gated on disk, and this chain is drained before the terminal
-              // mirrors so no member mirror can outlive the run
-              if (MEMBER_EVENT_TYPES.has(event.type)) {
-                memberMirror = memberMirror
-                  .then(() =>
-                    mirror({
-                      type: 'member.event',
-                      correlationId: session.correlationId,
-                      at: new Date().toISOString(),
-                      payload: event as unknown as Record<string, unknown>,
-                    })
-                  )
-                  // spend happened even when the event mirror conflict-drops,
-                  // so the counter records independently of the mirror result
-                  .then(() => {
-                    const usage = costUsageOf(event as unknown as Record<string, unknown>, costFallbackDay)
-                    return usage ? costBackend.recordCostUsage(usage).catch(() => undefined) : undefined
-                  })
-                  .catch(() => {})
-              }
-            },
-            checkpointStore: checkpoints,
-            ...(resume ? { resume } : {}),
-          })
-        } catch (err) {
-          logger.error('session run threw unexpectedly', {
-            sessionId,
-            correlationId: session.correlationId,
-            error: msg(err),
-          })
-          try {
-            registry.failSetup(session.id, { error: msg(err) })
-          } catch {
-            // runSession already finalized, or the failure happened after a terminal mirror
-          }
-        }
-        await memberMirror
-         const final = registry.get(sessionId)!
-        // pin the workspace to this run before the terminal mirror flips, so
-        // every status — including failed — stays traceable to a commit (#301)
-        await finalizeWorkspace({
-          workspaceRoot: workspaceRootFor(log.dataDir),
-          tenantId,
-          projectId: seed?.projectId,
-          sessionId,
-          status: final.status,
-          member: final.task.member,
-          output: final.output,
-        }).catch((err) => logger.warn('workspace finalize failed', { sessionId, error: msg(err) }))
-        if (final.status === 'succeeded') {
-          await mirror({ type: 'session.succeeded', correlationId: final.correlationId, at: at(), output: final.output, durationMs: final.durationMs })
-          await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
-        } else if (final.status === 'failed') {
-          await mirror({ type: 'session.failed', correlationId: final.correlationId, at: at(), error: final.error, durationMs: final.durationMs })
-          await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
-        } else if (final.status === 'cancelled') {
-          // a steered/interrupted run: the abort race finalized CANCELLED and
-          // freed the slot — mirror it so the aggregate stops reading running
-          await mirror({ type: 'session.cancelled', correlationId: final.correlationId, at: at() })
-          await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
-        } else if (final.status === 'parked') {
-          // the worker returned on AskHumanSignal — slot free, question in hand.
-          // Park is the most time-sensitive transition, so it fans out live
-          // instead of waiting for a dashboard refetch (store stays truth).
-          const question = asAskHumanQuestion(final.question)
-          const parkedAt = at()
-          await mirror({
-            type: 'session.awaiting_input',
-            correlationId: final.correlationId,
-            at: parkedAt,
-            member: final.task.member,
-            ...(question !== undefined ? { question } : {}),
-          })
-          try {
-            const envelope: BridgeEnvelope = {
-              eventId: 0, // assigned by the broadcaster
-              type: 'session.awaiting_input',
-              sessionId,
-              correlationId: final.correlationId,
-              member: final.task.member,
-              tenantId,
-              at: parkedAt,
-              ...(question !== undefined ? { question } : {}),
-            }
-            broadcaster.emit(envelope)
-          } catch {
-            // best-effort; store is truth
-          }
-        }
-     },
-   })
+    runner: (sessionId) => runner.run(sessionId),
+  })
 
   const { server } = await createAppServer({
     log,

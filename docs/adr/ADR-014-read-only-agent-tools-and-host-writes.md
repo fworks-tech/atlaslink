@@ -44,6 +44,15 @@ and future tool drift.
    activated skills, and are validated against the complete runner schema before
    resume. Legacy/malformed checkpoints degrade to a fresh run with the folded Q&A
    prompt; valid checkpoints resume from history and are consumed once.
+   Consumption happens only after required workspace setup succeeds
+   (`prepareSessionRoot`/`ensureWorkspace`, #429): hydration loads without
+   consuming, the durable row is deleted at the consume point just before the
+   run starts, and a terminal drop never deletes an unconsumed resume row —
+   so a setup failure leaves the checkpoint replayable by a later follow-up.
+   "Required setup" is `prepareSessionRoot`, not the post-run
+   `finalizeWorkspace` commit (which stays warn-only). Dispatch/setup
+   failures that cannot be mirrored because the store itself is failing are
+   journaled durably and reconciled terminally once storage returns (#429).
 6. **Audit:** forbidden tool calls and path-guard failures are emitted as
    `tool.denied` in addition to the original runtime event.
 7. **Workspace hardening:** `.agenthood` and credential-shaped paths are excluded
@@ -83,8 +92,12 @@ and future tool drift.
 ## References
 
 - Issue #421
+- Issue #429 (checkpoint consumption timing, durable dispatch-failure reconciliation)
 - ADR-012 (git-backed workspace and host-mediated writes)
 - `src/daemon/sessionSandbox.ts`
+- `src/daemon/sessionRunner.ts`
+- `src/session/checkpointStore.ts`
+- `src/session/dispatchFailureJournal.ts`
 - `src/daemon/runTask.ts`
 - `src/daemon/sessionWrites.ts`
 - `src/workspace/infrastructure/git.ts`
