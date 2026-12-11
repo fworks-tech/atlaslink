@@ -1,6 +1,6 @@
 import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { syncDirectory } from './tenantMigrationJournal'
 
 export interface DispatchFailure {
@@ -50,6 +50,10 @@ export class DispatchFailureJournal {
   record(entry: Omit<DispatchFailure, 'version' | 'recordedAt'> & { recordedAt?: string }): void {
     if (!SESSION_ID.test(entry.sessionId)) throw new Error(`invalid session id for dispatch failure journal: ${entry.sessionId}`)
     mkdirSync(this.dir, { recursive: true })
+    // a new directory entry is only durable once its parent is synced;
+    // without this a host crash could lose dispatch-failures/ itself
+    // even though record() returned success
+    syncDirectory(dirname(this.dir))
     const path = join(this.dir, `${entry.sessionId}.json`)
     const failure: DispatchFailure = {
       version: 1,
@@ -102,7 +106,10 @@ export class DispatchFailureJournal {
       if (!name.endsWith('.json')) continue
       try {
         const parsed: unknown = JSON.parse(readFileSync(join(this.dir, name), 'utf8'))
-        if (isDispatchFailure(parsed)) failures.push(parsed)
+        // the payload must name the file it lives in: a mismatch (copied
+        // or renamed entry) could apply one session's error to another
+        // and delete the intact record, so it stays for inspection
+        if (isDispatchFailure(parsed) && parsed.sessionId === name.slice(0, -'.json'.length)) failures.push(parsed)
       } catch {
         // a corrupt entry must not block draining the valid ones; the
         // file stays on disk for forensics

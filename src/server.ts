@@ -376,8 +376,10 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
     dataDir: log.dataDir,
     agenthoodConfig: config.agenthood,
   })
-  // drain dispatch failures journaled before a restart/outage (#429)
-  await runner.reconcile().catch((err) => logger.error('dispatch failure reconcile failed at boot', { error: msg(err) }))
+  // drain dispatch failures journaled before a restart/outage (#429);
+  // fire-and-forget so a pending store lock can never block startup —
+  // reconcile() is serialized and also runs on the next dispatch
+  void runner.reconcile().catch((err) => logger.error('dispatch failure reconcile failed at boot', { error: msg(err) }))
   const queue = new SessionQueue({
     broadcaster,
     registry,

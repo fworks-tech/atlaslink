@@ -16,9 +16,15 @@ import type { CheckpointData } from 'agenthood/dist/checkpoint/RunCheckpoint.js'
 /** In-memory store with an outage toggle: while `down`, reads and CAS writes throw. */
 class FlakyStore extends SessionStore {
   down = false
+  failDeleteCheckpoint = false
 
   override withTenant(): SessionBackend {
     return this
+  }
+
+  override async deleteCheckpoint(id: string): Promise<void> {
+    if (this.failDeleteCheckpoint) throw new Error('checkpoint delete unavailable')
+    return super.deleteCheckpoint(id)
   }
 
   override async get(sessionId: string) {
@@ -58,6 +64,8 @@ interface Harness {
   registry: TaskRegistry
   journal: DispatchFailureJournal
   calls: { runSession: number }
+  sent: { type: string; error?: unknown }[]
+  broadcaster: EventBroadcaster
   runner: ReturnType<typeof createSessionRunner>
   cleanup(): void
 }
@@ -70,10 +78,16 @@ function harness(opts?: {
   const backend = new FlakyStore()
   const registry = new TaskRegistry()
   const calls = { runSession: 0 }
+  const sent: { type: string; error?: unknown }[] = []
+  const broadcaster = {
+    emit: (envelope: { type: string; error?: unknown }) => {
+      sent.push(envelope)
+    },
+  } as unknown as EventBroadcaster
   const runner = createSessionRunner({
     registry,
     backend,
-    broadcaster: { emit: () => undefined } as unknown as EventBroadcaster,
+    broadcaster,
     dataDir,
     agenthoodConfig: {} as LLMConfig,
     prepareSessionRoot: async (params) => (opts?.prepare ? opts.prepare(params) : join(dataDir, 'root')),
@@ -91,6 +105,8 @@ function harness(opts?: {
     registry,
     journal: new DispatchFailureJournal(dataDir),
     calls,
+    sent,
+    broadcaster,
     runner,
     cleanup: () => rmSync(dataDir, { recursive: true, force: true }),
   }
@@ -142,7 +158,7 @@ test('seed read outage journals the failure; a fresh runner reconciles it after 
     const revived = createSessionRunner({
       registry: h.registry,
       backend: h.backend,
-      broadcaster: { emit: () => undefined } as unknown as EventBroadcaster,
+      broadcaster: h.broadcaster,
       dataDir: h.dataDir,
       agenthoodConfig: {} as LLMConfig,
       finalizeWorkspace: async () => undefined,
@@ -154,11 +170,16 @@ test('seed read outage journals the failure; a fresh runner reconciles it after 
     assert.match(aggregate.error ?? '', /storage unavailable/)
     assert.equal(aggregate.interaction.filter((turn) => turn.content.startsWith('Error:')).length, 1)
     assert.equal(h.journal.list().length, 0)
+    // live clients are notified exactly when the replay changes the aggregate
+    const failedNotices = h.sent.filter((e) => e.type === 'session.failed')
+    assert.equal(failedNotices.length, 1)
+    assert.match(String(failedNotices[0].error), /storage unavailable/)
 
-    // replaying reconcile stays idempotent
+    // replaying reconcile stays idempotent (no second notice, no second turn)
     await revived.reconcile()
     const replayed = (await h.backend.get('ses-1'))!
     assert.equal(replayed.interaction.filter((turn) => turn.content.startsWith('Error:')).length, 1)
+    assert.equal(h.sent.filter((e) => e.type === 'session.failed').length, 1)
   } finally {
     h.cleanup()
   }
@@ -238,6 +259,23 @@ test('checkpoint is not consumed when workspace setup fails', async () => {
     assert.equal(h.registry.get('ses-fol')!.status, 'failed')
     assert.equal((await h.backend.get('ses-fol'))!.status, 'failed')
     // the durable checkpoint row survives for a later follow-up
+    assert.notEqual(await h.backend.loadCheckpoint('cor-orig'), null)
+  } finally {
+    h.cleanup()
+  }
+})
+
+test('a checkpoint whose row cannot be consumed fails setup instead of starting the run', async () => {
+  const h = harness()
+  try {
+    await resumeFixture(h)
+    h.backend.failDeleteCheckpoint = true
+    await h.runner.run('ses-fol')
+
+    assert.equal(h.calls.runSession, 0)
+    assert.equal(h.registry.get('ses-fol')!.status, 'failed')
+    assert.equal((await h.backend.get('ses-fol'))!.status, 'failed')
+    // the row was never consumed, so it stays replayable
     assert.notEqual(await h.backend.loadCheckpoint('cor-orig'), null)
   } finally {
     h.cleanup()

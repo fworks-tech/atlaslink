@@ -78,6 +78,36 @@ test('journal list skips corrupt entries instead of failing the drain', () => {
   }
 })
 
+test('journal list rejects payloads that do not match their filename', () => {
+  const dataDir = tempDir()
+  try {
+    const journal = new DispatchFailureJournal(dataDir)
+    journal.record({ sessionId: 'ses-a', tenantId: 'default', correlationId: 'cor-a', error: 'real error' })
+
+    const dir = join(dataDir, 'dispatch-failures')
+    writeFileSync(
+      join(dir, 'ses-b.json'),
+      JSON.stringify({
+        version: 1,
+        sessionId: 'ses-a',
+        tenantId: 'default',
+        correlationId: 'cor-a',
+        error: 'copied error',
+        recordedAt: '2026-01-01T00:00:00.000Z',
+      })
+    )
+
+    const entries = journal.list()
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].sessionId, 'ses-a')
+    assert.equal(entries[0].error, 'real error')
+    // the mismatched file is left in place for inspection
+    assert.equal(existsSync(join(dir, 'ses-b.json')), true)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('journal rejects session ids that would escape the journal directory', () => {
   const dataDir = tempDir()
   try {

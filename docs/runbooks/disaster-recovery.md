@@ -254,14 +254,21 @@ never re-dispatches and never overwrites an already-terminal aggregate.
 1. Confirm the store is healthy again (backend health/ready checks above).
 2. Restart the daemon, or dispatch any persisted session successfully —
    both drain the journal automatically.
-3. Verify: `ls <dataDir>/dispatch-failures/` is empty and the task reads
-   `failed` with the recorded error.
+3. Verify: the affected task reads `failed` with the recorded error, and
+   its *valid* journal record is gone. A successful drain leaves corrupt
+   records and `.tmp` files in place for inspection — preserve them;
+   identify skipped files as any `*.json` that fails to parse/validate and
+   any `*.tmp` leftovers, and do not delete them as part of recovery.
 
-**Manual repair (only if the journal entry is gone or corrupt):** append a
-`session.failed` event for the session via the session backend with the
-error text from the daemon log (`session aggregate read failed` /
-`terminal failure mirror failed; journaling for reconcile`). Do not edit
-`session_events` rows directly and do not re-enqueue the session.
+**Manual repair (only if the journal entry is gone or corrupt):** confirm
+the task still reads `queued` or `running`. Then append a `session.failed`
+event for the session via the session backend. Take the error text from
+the `session sandbox setup failed` or `session aggregate read failed` log
+line with the same `sessionId` (or `session run threw unexpectedly` for
+generic dispatch throws); do not use the `terminal failure mirror failed;
+journaling for reconcile` line — its `error` field is the storage
+exception, not the original failure. Do not edit `session_events` rows
+directly and do not re-enqueue the session.
 
 ## Monitoring & alerting
 

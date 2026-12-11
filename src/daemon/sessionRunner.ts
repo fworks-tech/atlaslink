@@ -92,7 +92,19 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
     }
   }
 
-  async function reconcile(): Promise<void> {
+  // Serialize recovery passes: concurrent drains (boot + dispatch trigger)
+  // would race the same journal entries, and a drain must never block
+  // startup — listen() fires it without awaiting (#440 review).
+  let reconcileInFlight: Promise<void> | null = null
+
+  function reconcile(): Promise<void> {
+    reconcileInFlight ??= drainJournal().finally(() => {
+      reconcileInFlight = null
+    })
+    return reconcileInFlight
+  }
+
+  async function drainJournal(): Promise<void> {
     let entries
     try {
       entries = journal.list()
@@ -102,14 +114,33 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
     }
     for (const entry of entries) {
       try {
+        const runBackend = backendForTenant(backend, entry.tenantId)
+        const before = await runBackend.get(entry.sessionId)
         await mirrorSessionDelta({
-          backend: backendForTenant(backend, entry.tenantId),
+          backend: runBackend,
           sessionId: entry.sessionId,
           tenantId: entry.tenantId,
-          delta: { type: 'session.failed', correlationId: entry.correlationId, at: new Date().toISOString(), error: entry.error },
+          // the failure time, not the replay time: finishedAt and the
+          // duration derived from it must not absorb the outage
+          delta: { type: 'session.failed', correlationId: entry.correlationId, at: entry.recordedAt, error: entry.error },
           retry: true,
         })
         journal.remove(entry.sessionId)
+        // notify live clients only when the replay actually changed the
+        // aggregate; an already-terminal no-op emits no new transition
+        if (before && (before.status === 'queued' || before.status === 'running')) {
+          broadcaster.emit({
+            eventId: 0,
+            type: 'session.failed',
+            sessionId: entry.sessionId,
+            correlationId: before.correlationId,
+            member: before.task.member,
+            tenantId: entry.tenantId,
+            status: 'failed',
+            at: new Date().toISOString(),
+            error: entry.error,
+          })
+        }
       } catch (err) {
         logger.warn('dispatch failure reconcile deferred', { sessionId: entry.sessionId, error: msg(err) })
       }
@@ -229,10 +260,14 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
       if (resume && resumeHydrated) {
         resumeConsumed = await checkpoints.consume(resume.checkpointId)
         if (!resumeConsumed) {
-          logger.warn('resume checkpoint consume failed; continuing with the live mirror', {
+          // never start a checkpoint-backed run whose row could not be
+          // consumed: fail setup instead, keeping the row replayable by a
+          // later follow-up (pre-#429 hydrateForResume semantics)
+          logger.error('resume checkpoint consume failed; failing setup', {
             sessionId,
             checkpointId: resume.checkpointId,
           })
+          throw new Error('resume checkpoint consume failed')
         }
       }
       await runSession({
@@ -308,7 +343,12 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
       if (shouldDropCheckpoint) await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
     } else if (final.status === 'failed') {
       try {
-        await mirror({ type: 'session.failed', correlationId: final.correlationId, at: at(), error: final.error, durationMs: final.durationMs })
+        // retry:true so an exhausted CAS conflict reaches this catch and is
+        // journaled instead of silently stranding the aggregate at running
+        await mirror(
+          { type: 'session.failed', correlationId: final.correlationId, at: at(), error: final.error, durationMs: final.durationMs },
+          { retry: true }
+        )
       } catch (err) {
         // the store is still failing: journal the terminal failure so
         // reconcile can apply it after recovery instead of stranding
