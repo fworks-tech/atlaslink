@@ -6,7 +6,7 @@ import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
 import { availableProviders, loadDaemonConfig, type ProviderChoice } from './config'
 import type { DaemonConfig } from './config'
 import { validateConfig, MissingApiKeyError } from './daemon/contextFactory'
-import { TaskRegistry } from './tasks/taskRegistry'
+import { TaskRegistry, msg } from './tasks/taskRegistry'
 import { log as logger } from './log'
 import { isKnownMember } from './members'
 import { runSession } from './daemon/runTask'
@@ -376,6 +376,8 @@ async function listen(config: DaemonConfig): Promise<{ server: Server; sse: SseH
     dataDir: log.dataDir,
     agenthoodConfig: config.agenthood,
   })
+  // drain dispatch failures journaled before a restart/outage (#429)
+  await runner.reconcile().catch((err) => logger.error('dispatch failure reconcile failed at boot', { error: msg(err) }))
   const queue = new SessionQueue({
     broadcaster,
     registry,

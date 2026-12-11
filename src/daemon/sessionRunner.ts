@@ -8,6 +8,7 @@ import { workspaceRootFor } from '../workspace'
 import { backendForTenant, DEFAULT_TENANT_ID } from '../session/backendFactory'
 import { AtlasCheckpointStore, checkpointIdFor } from '../session/checkpointStore'
 import { mirrorSessionDelta } from '../session/mirror'
+import { DispatchFailureJournal } from '../session/dispatchFailureJournal'
 import { costUsageOf } from '../session/costUsage'
 import { foldReplyPrompt, withQueuedSteerLock } from '../api/sessionActions'
 import { resolveSessionConfig } from '../config'
@@ -70,11 +71,50 @@ export interface SessionRunnerDeps {
  * reads the live aggregate. Extracted from `listen()` so dispatch/setup
  * failures are testable with injected backends (#429).
  */
-export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: string): Promise<void> } {
+export function createSessionRunner(deps: SessionRunnerDeps): {
+  run(sessionId: string): Promise<void>
+  reconcile(): Promise<void>
+} {
   const { registry, backend, broadcaster, dataDir } = deps
   const prepareSessionRoot = deps.prepareSessionRoot ?? prepareSessionRootImpl
   const runSession = deps.runSession ?? runSessionImpl
   const finalizeWorkspace = deps.finalizeWorkspace ?? finalizeWorkspaceImpl
+  const journal = new DispatchFailureJournal(dataDir)
+
+  // A dispatch/setup failure that cannot be mirrored because the store
+  // itself is failing is journaled durably instead of dying in the
+  // in-memory registry (#429); reconcile() applies it once storage is back.
+  const recordFailure = (params: { sessionId: string; tenantId: string; correlationId: string; error: string }): void => {
+    try {
+      journal.record(params)
+    } catch (err) {
+      logger.warn('dispatch failure journal write failed', { sessionId: params.sessionId, error: msg(err) })
+    }
+  }
+
+  async function reconcile(): Promise<void> {
+    let entries
+    try {
+      entries = journal.list()
+    } catch (err) {
+      logger.error('dispatch failure journal read failed', { error: msg(err) })
+      return
+    }
+    for (const entry of entries) {
+      try {
+        await mirrorSessionDelta({
+          backend: backendForTenant(backend, entry.tenantId),
+          sessionId: entry.sessionId,
+          tenantId: entry.tenantId,
+          delta: { type: 'session.failed', correlationId: entry.correlationId, at: new Date().toISOString(), error: entry.error },
+          retry: true,
+        })
+        journal.remove(entry.sessionId)
+      } catch (err) {
+        logger.warn('dispatch failure reconcile deferred', { sessionId: entry.sessionId, error: msg(err) })
+      }
+    }
+  }
 
   async function run(sessionId: string): Promise<void> {
     const session = registry.get(sessionId)!
@@ -94,11 +134,15 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
           if (attempt === 1) {
             registry.failSetup(session.id, { error: msg(err) })
             logger.error('session aggregate read failed', { sessionId, error: msg(err) })
+            recordFailure({ sessionId: session.id, tenantId, correlationId: session.correlationId, error: msg(err) })
             return
           }
         }
       }
     }
+    // a successful seed read proves the store is back: drain failures
+    // journaled during the outage before dispatching this session (#429)
+    if (session.persisted && seed) await reconcile()
     // Mirror lifecycle into the store so GET /tasks read the live aggregate.
     // /runs-created sessions live only in the registry — the store stays the
     // /tasks surface, so a missing aggregate is skipped, not invented. A
@@ -126,6 +170,8 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
     const dispatching = await withQueuedSteerLock(sessionId, async () => registry.beginDispatch(sessionId))
     if (!dispatching) return
     let resume: typeof session.resume
+    let resumeHydrated = false
+    let resumeConsumed = false
     try {
       const requestedResume = session.resume
       if (requestedResume) {
@@ -141,9 +187,10 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
             original.question?.context,
             resume.reply
           )
-          // hydrateForResume keeps the live mirror for runSession and consumes
-          // only the durable row, so a stale resume cannot replay the same work.
-          const hydrated = await checkpoints.hydrateForResume(resume.checkpointId).catch(() => false)
+          // hydrate without consuming: the durable row is only deleted
+          // after workspace setup succeeds, so a setup failure leaves the
+          // checkpoint replayable by a later follow-up (#429)
+          const hydrated = await checkpoints.hydrate(resume.checkpointId).catch(() => false)
           if (session.resume?.checkpointId !== resume.checkpointId) {
             await checkpoints.drop(requestedResume.checkpointId).catch(() => undefined)
             resume = undefined
@@ -155,6 +202,8 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
               { retry: true, guard: (current) => current.status === 'queued' && current.task.prompt === followup.task.prompt }
             )
             resume = undefined
+          } else {
+            resumeHydrated = true
           }
         } else {
           await checkpoints.drop(requestedResume.checkpointId).catch(() => undefined)
@@ -177,6 +226,15 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
         return undefined
       })
       if (!projectRoot) throw new Error('session sandbox setup failed')
+      if (resume && resumeHydrated) {
+        resumeConsumed = await checkpoints.consume(resume.checkpointId)
+        if (!resumeConsumed) {
+          logger.warn('resume checkpoint consume failed; continuing with the live mirror', {
+            sessionId,
+            checkpointId: resume.checkpointId,
+          })
+        }
+      }
       await runSession({
         registry,
         session,
@@ -241,17 +299,31 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
       member: final.task.member,
       output: final.output,
     }).catch((err) => logger.warn('workspace finalize failed', { sessionId, error: msg(err) }))
+    // a resume checkpoint that was never consumed (setup failed before
+    // the consume point) keeps its durable row for a later follow-up; a
+    // succeeded run consumed the work either way, so its row goes (#429)
+    const shouldDropCheckpoint = !resume || resumeConsumed || final.status === 'succeeded'
     if (final.status === 'succeeded') {
       await mirror({ type: 'session.succeeded', correlationId: final.correlationId, at: at(), output: final.output, durationMs: final.durationMs })
-      await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
+      if (shouldDropCheckpoint) await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
     } else if (final.status === 'failed') {
-      await mirror({ type: 'session.failed', correlationId: final.correlationId, at: at(), error: final.error, durationMs: final.durationMs })
-      await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
+      try {
+        await mirror({ type: 'session.failed', correlationId: final.correlationId, at: at(), error: final.error, durationMs: final.durationMs })
+      } catch (err) {
+        // the store is still failing: journal the terminal failure so
+        // reconcile can apply it after recovery instead of stranding
+        // the public task at queued/running forever (#429)
+        logger.error('terminal failure mirror failed; journaling for reconcile', { sessionId, error: msg(err) })
+        if (session.persisted) {
+          recordFailure({ sessionId: session.id, tenantId, correlationId: final.correlationId, error: final.error ?? msg(err) })
+        }
+      }
+      if (shouldDropCheckpoint) await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
     } else if (final.status === 'cancelled') {
       // a steered/interrupted run: the abort race finalized CANCELLED and
       // freed the slot — mirror it so the aggregate stops reading running
       await mirror({ type: 'session.cancelled', correlationId: final.correlationId, at: at() })
-      await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
+      if (shouldDropCheckpoint) await dropCheckpoint(resume?.checkpointId ?? final.correlationId)
     } else if (final.status === 'parked') {
       // the worker returned on AskHumanSignal — slot free, question in hand.
       // Park is the most time-sensitive transition, so it fans out live
@@ -283,5 +355,5 @@ export function createSessionRunner(deps: SessionRunnerDeps): { run(sessionId: s
     }
   }
 
-  return { run }
+  return { run, reconcile }
 }
