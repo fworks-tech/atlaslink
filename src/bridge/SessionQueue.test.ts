@@ -17,14 +17,17 @@ interface FakeSession {
   correlationId: string
   task: { member: string }
   status: string
+  error?: string
 }
 
-function makeRegistry(statuses: Record<string, string>): { get(id: string): FakeSession | undefined } {
+function makeRegistry(
+  statuses: Record<string, string | { status: string; error?: string }>
+): { get(id: string): FakeSession | undefined } {
   const sessions = new Map(
-    Object.entries(statuses).map(([id, status]) => [
-      id,
-      { id, correlationId: `cor-${id}`, task: { member: 'm' }, status },
-    ]),
+    Object.entries(statuses).map(([id, value]) => {
+      const entry = typeof value === 'string' ? { status: value } : value
+      return [id, { id, correlationId: `cor-${id}`, task: { member: 'm' }, status: entry.status, error: entry.error }]
+    }),
   )
   return { get: (id) => sessions.get(id) as FakeSession | undefined }
 }
@@ -129,6 +132,27 @@ test('a failed session emits session.failed (terminal-from-registry)', async () 
 
     assert.ok(seen.some((e) => e.type === 'session.failed'))
     assert.ok(!seen.some((e) => e.type === 'session.succeeded'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a failed session carries its registry error on the session.failed envelope', async () => {
+  const dir = tmpDataDir()
+  try {
+    const store = await EventLogStore.open(dir)
+    const broadcaster = new EventBroadcaster(store)
+    const seen: BridgeEnvelope[] = []
+    broadcaster.subscribe((e) => seen.push(e), { replay: false })
+    const registry = makeRegistry({ x: { status: SessionStatus.FAILED, error: 'aggregate read failed' } })
+    const queue = new SessionQueue({ broadcaster, registry, runner: async () => {} })
+
+    queue.declareSession({ id: 'x', correlationId: 'cx', task: { member: 'm' } })
+    await new Promise((r) => setTimeout(r, 50))
+
+    const failed = seen.find((e) => e.type === 'session.failed')
+    assert.equal(failed?.error, 'aggregate read failed')
+    assert.ok(!seen.filter((e) => e.type !== 'session.failed').some((e) => 'error' in e))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
