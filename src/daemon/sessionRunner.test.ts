@@ -265,6 +265,28 @@ test('checkpoint is not consumed when workspace setup fails', async () => {
   }
 })
 
+test('a reconcile trigger received during an active drain queues a follow-up pass', async () => {
+  const h = harness()
+  try {
+    await persistedSession(h, { id: 'ses-1', correlationId: 'cor-1' })
+    await persistedSession(h, { id: 'ses-2', correlationId: 'cor-2' })
+    h.journal.record({ sessionId: 'ses-1', tenantId: 'default', correlationId: 'cor-1', error: 'first failure' })
+
+    const pass = h.runner.reconcile()
+    // journaled after the in-flight pass took its journal snapshot: joining
+    // the same promise must not lose this entry
+    h.journal.record({ sessionId: 'ses-2', tenantId: 'default', correlationId: 'cor-2', error: 'second failure' })
+    await h.runner.reconcile()
+    await pass
+
+    assert.equal((await h.backend.get('ses-1'))!.status, 'failed')
+    assert.equal((await h.backend.get('ses-2'))!.status, 'failed')
+    assert.equal(h.journal.list().length, 0)
+  } finally {
+    h.cleanup()
+  }
+})
+
 test('a checkpoint whose row cannot be consumed fails setup instead of starting the run', async () => {
   const h = harness()
   try {

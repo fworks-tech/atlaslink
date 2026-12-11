@@ -94,13 +94,27 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
 
   // Serialize recovery passes: concurrent drains (boot + dispatch trigger)
   // would race the same journal entries, and a drain must never block
-  // startup — listen() fires it without awaiting (#440 review).
+  // startup — listen() fires it without awaiting (#440 review). A trigger
+  // received mid-pass queues one follow-up pass instead of joining the
+  // in-flight promise, whose journal snapshot predates the new entry.
   let reconcileInFlight: Promise<void> | null = null
+  let reconcileAgain = false
 
   function reconcile(): Promise<void> {
-    reconcileInFlight ??= drainJournal().finally(() => {
-      reconcileInFlight = null
-    })
+    if (reconcileInFlight) {
+      reconcileAgain = true
+      return reconcileInFlight
+    }
+    reconcileInFlight = (async () => {
+      try {
+        do {
+          reconcileAgain = false
+          await drainJournal()
+        } while (reconcileAgain)
+      } finally {
+        reconcileInFlight = null
+      }
+    })()
     return reconcileInFlight
   }
 
@@ -116,7 +130,7 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
       try {
         const runBackend = backendForTenant(backend, entry.tenantId)
         const before = await runBackend.get(entry.sessionId)
-        await mirrorSessionDelta({
+        const applied = await mirrorSessionDelta({
           backend: runBackend,
           sessionId: entry.sessionId,
           tenantId: entry.tenantId,
@@ -125,10 +139,20 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
           delta: { type: 'session.failed', correlationId: entry.correlationId, at: entry.recordedAt, error: entry.error },
           retry: true,
         })
-        journal.remove(entry.sessionId)
-        // notify live clients only when the replay actually changed the
-        // aggregate; an already-terminal no-op emits no new transition
-        if (before && (before.status === 'queued' || before.status === 'running')) {
+        try {
+          journal.remove(entry.sessionId)
+        } catch (err) {
+          // a retained record replays as a terminal no-op next pass; it
+          // must not suppress the notice below or be lost silently
+          logger.warn('dispatch failure journal cleanup failed; entry retained for replay', {
+            sessionId: entry.sessionId,
+            error: msg(err),
+          })
+        }
+        // notify live clients only when this replay committed the failure;
+        // the mirror's own re-read is the source of truth (a cancel that
+        // landed after `before` must not produce a failed notice)
+        if (applied && before && (before.status === 'queued' || before.status === 'running')) {
           broadcaster.emit({
             eventId: 0,
             type: 'session.failed',

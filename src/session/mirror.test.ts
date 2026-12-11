@@ -91,8 +91,10 @@ test('failure mirror replay is idempotent and does not duplicate the error turn'
     delta: { type: 'session.failed' as const, correlationId: 'cor-1', at, error },
     retry: true,
   })
-  await mirrorSessionDelta(failed('2026-01-01T00:00:01.000Z', 'dispatch read failed'))
-  await mirrorSessionDelta(failed('2026-01-01T00:00:02.000Z', 'dispatch read failed again'))
+  const first = await mirrorSessionDelta(failed('2026-01-01T00:00:01.000Z', 'dispatch read failed'))
+  const replay = await mirrorSessionDelta(failed('2026-01-01T00:00:02.000Z', 'dispatch read failed again'))
+  assert.equal(first, true)
+  assert.equal(replay, false)
 
   const session = (await backend.get('ses-1'))!
   assert.equal(session.status, 'failed')

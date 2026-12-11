@@ -8,11 +8,11 @@ export async function mirrorSessionDelta(params: {
   delta: SessionDelta
   retry?: boolean
   guard?: (current: AggregateSession) => boolean
-}): Promise<void> {
+}): Promise<boolean> {
   const { backend, sessionId, tenantId, delta } = params
   for (let attempt = 0; ; attempt++) {
     const current = await backend.get(sessionId)
-    if (!current || current.status === 'cancelled') return
+    if (!current || current.status === 'cancelled') return false
     // a failure mirror is terminal: replaying it (reconcile after a storage
     // outage, #429) must not duplicate the error turn or overwrite an
     // aggregate that already reached a terminal state
@@ -20,19 +20,19 @@ export async function mirrorSessionDelta(params: {
       delta.type === 'session.failed' &&
       (current.status === 'succeeded' || current.status === 'failed')
     ) {
-      return
+      return false
     }
-    if (params.guard && !params.guard(current)) return
+    if (params.guard && !params.guard(current)) return false
     try {
       await backend.readModifyWrite(sessionId, current.version, () => [{ ...delta, tenantId }])
-      return
+      return true
     } catch (err) {
       if (!(err instanceof VersionConflictError)) throw err
       if (params.retry) {
         if (attempt < 2) continue
         throw err
       }
-      return
+      return false
     }
   }
 }
