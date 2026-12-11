@@ -235,6 +235,34 @@ both the pre-migration database snapshot and the matching data-volume backup.
 Restoring only one can leave tenant rows and workspace/session directories out
 of sync; writes made after those backups will be lost.
 
+## Scenario 8 — Task stuck at `queued` after a storage outage (#429)
+
+**Symptom:** a public task/session reads `queued` (or `running`) indefinitely
+in `GET /v1/tasks/:id` even though storage has recovered. Cause: its queue
+item was consumed, dispatch/setup failed while the store was failing, and
+the terminal failure could not be mirrored.
+
+**What the daemon does now:** dispatch/setup failures that cannot be
+mirrored are journaled to `<dataDir>/dispatch-failures/<sessionId>.json`
+(fsync, first record wins) and reconciled at boot and on the next
+successful seed read: a guarded `session.failed` mirror lands once and the
+journal entry is removed. Reconciliation is terminal and idempotent — it
+never re-dispatches and never overwrites an already-terminal aggregate.
+
+**Operator procedure:**
+
+1. Confirm the store is healthy again (backend health/ready checks above).
+2. Restart the daemon, or dispatch any persisted session successfully —
+   both drain the journal automatically.
+3. Verify: `ls <dataDir>/dispatch-failures/` is empty and the task reads
+   `failed` with the recorded error.
+
+**Manual repair (only if the journal entry is gone or corrupt):** append a
+`session.failed` event for the session via the session backend with the
+error text from the daemon log (`session aggregate read failed` /
+`terminal failure mirror failed; journaling for reconcile`). Do not edit
+`session_events` rows directly and do not re-enqueue the session.
+
 ## Monitoring & alerting
 
 **Gap, by design of the free tier:** there is no uptime monitor on
