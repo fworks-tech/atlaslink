@@ -9,6 +9,7 @@ import { SocietyDiagram } from "@/components/SocietyDiagram";
 import { SessionList } from "@/components/SessionList";
 import { SessionInspector } from "@/components/SessionInspector";
 import { SessionThread } from "@/components/SessionThread";
+import { RoomView } from "@/components/room/RoomView";
 import { ApprovalInbox } from "@/components/ApprovalInbox";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useProjects } from "@/hooks/useProjects";
@@ -565,6 +566,35 @@ function HomeInner() {
               </div>
             ) : null}
             <div className="space-y-6">
+              {/* the room: the hand-it-to-the-room surface — presence, the
+                  shared thread, the live run chain and the approval gate */}
+              <ErrorBoundary>
+                <RoomView
+                  session={selectedSession ?? null}
+                  events={mergedEvents}
+                  members={members}
+                  typing={typingNames}
+                  assignReceipts={selectedSession ? (turns) => assign(selectedSession.sessionId, selectedSession.correlationId, turns) : undefined}
+                  self={session ? { id: session.userId, name: session.email } : null}
+                  onApprove={() => void sendReply("approve")}
+                  onReject={() => void sendReply("reject")}
+                  composerNode={
+                    selectedSession && composerMode === "chat" && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
+                      <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
+                    ) : undefined
+                  }
+                  composer={
+                    composerMode === "reply"
+                      ? { mode: "reply", value: replyContent, onChange: setReplyContent, onSubmit: handleReply, busy: replyBusy, error: replyError }
+                      : composerMode === "steer"
+                        ? { mode: "steer", value: steerContent, onChange: setSteerContent, onSubmit: () => void handleSteer(), busy: steerBusy, error: steerError, onInterrupt: () => void handleInterrupt() }
+                        : { mode: "followup", value: followupContent, onChange: setFollowupContent, onSubmit: () => void handleFollowup(), busy: followupBusy, error: followupError, onResume: () => void handleResume(), resumeBusy, resumeError }
+                  }
+                />
+              </ErrorBoundary>
+              <details className="rounded-xl border border-line bg-surface/30 p-3">
+                <summary className="cursor-pointer text-xs uppercase tracking-widest text-muted">Session diagram &amp; inspector</summary>
+                <div className="mt-4 space-y-6">
               <ErrorBoundary>
                 <NodePalette onSelect={handleAddAgent} />
                 <SocietyDiagram
@@ -596,52 +626,8 @@ function HomeInner() {
                   ) : null}
                 </div>
               </div>
-              {composerMode === "reply" && awaitingQuestion ? (
-                <div className="rounded-xl border border-accent/30 bg-accent/10 p-4">
-                  <div className="text-sm font-medium text-accent">Atlas asks · {awaitingQuestion.prompt}</div>
-                  {awaitingQuestion.context ? (
-                    <div className="mt-1 text-xs text-muted">{awaitingQuestion.context}</div>
-                  ) : null}
-                  <form onSubmit={(e) => { e.preventDefault(); handleReply(); }} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <input value={replyContent} onChange={(e) => setReplyContent(e.target.value)} placeholder="Type your reply…" aria-label="Reply to Atlas" className="flex-1 rounded border border-line bg-surface px-3 py-2 text-base text-foreground placeholder:text-muted sm:text-sm" />
-                    <button type="submit" disabled={replyBusy || !replyContent.trim()} className="min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">Send</button>
-                  </form>
-                  {replyError ? <div role="alert" className="mt-2 text-xs text-danger">{replyError}</div> : null}
                 </div>
-              ) : null}
-              {composerMode === "steer" ? (
-                <div className="rounded-xl border border-line bg-surface p-4">
-                  <div className="text-sm font-medium text-foreground">Steer {selectedSession?.status === "running" ? "· interrupts the live run first" : "· rewrites the queued prompt"}</div>
-                  <form onSubmit={(e) => { e.preventDefault(); void handleSteer(); }} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <input value={steerContent} onChange={(e) => setSteerContent(e.target.value)} placeholder="Redirect this session…" aria-label="Redirect this session" className="flex-1 rounded border border-line bg-raised px-3 py-2 text-base text-foreground placeholder:text-muted sm:text-sm" />
-                    <button type="submit" disabled={steerBusy || !steerContent.trim()} className="min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">Steer</button>
-                    <button type="button" onClick={handleInterrupt} disabled={steerBusy} className="min-h-[44px] rounded border border-danger/40 px-4 py-2 text-sm text-danger disabled:opacity-50">Interrupt</button>
-                  </form>
-                  {steerError ? <div role="alert" className="mt-2 text-xs text-danger">{steerError}</div> : null}
-                </div>
-              ) : null}
-              {composerMode === "chat" ? (
-                <div className="rounded-xl border border-line bg-surface p-4">
-                  <div className="text-sm font-medium text-foreground">Room chat · visible to everyone here{members.length > 0 ? ` · ${members.length} here` : ""}</div>
-                  {/* chat mode = terminal session: steer/reply/message all
-                      409 there, so a question becomes a linked follow-up
-                      answered by the same member instead of a type-then-fail loop */}
-                  <div className="mt-3 text-sm text-muted">
-                    This session has ended
-                    {selectedSession ? ` (${selectedSession.status})` : ""}. Ask about it and the same member
-                    answers in a linked follow-up, or resume it as-is.
-                  </div>
-                  <form onSubmit={(e) => { e.preventDefault(); void handleFollowup(); }} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <input value={followupContent} onChange={(e) => setFollowupContent(e.target.value)} placeholder="Ask about this session…" aria-label="Ask about this session" className="flex-1 rounded border border-line bg-raised px-3 py-2 text-base text-foreground placeholder:text-muted sm:text-sm" />
-                    <button type="submit" disabled={followupBusy || !followupContent.trim() || !selectedSession} className="min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">Ask the room</button>
-                  </form>
-                  {followupError ? <div role="alert" className="mt-2 text-xs text-danger">{followupError}</div> : null}
-                  <button type="button" onClick={() => void handleResume()} disabled={resumeBusy || !selectedSession} className="mt-3 min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">
-                    {resumeBusy ? "Resuming…" : "Resume this session"}
-                  </button>
-                  {resumeError ? <div role="alert" className="mt-2 text-xs text-danger">{resumeError}</div> : null}
-                </div>
-              ) : null}
+              </details>
             </div>
             <SessionInspector open={Boolean(inspectorNode)} onClose={handleCloseInspector} session={selectedSession} events={mergedEvents} selectedNode={inspectorNode} contextLoading={inspectorContextLoading} onConfigChange={handleNodeConfigChange} />
             {selectedProjectId ? (
