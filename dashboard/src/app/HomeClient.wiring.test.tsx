@@ -494,11 +494,12 @@ describe("HomeClient room wiring", () => {
     expect(patchMock).toHaveBeenCalledWith("ses-1", "failed");
   });
 
-  it("shows the room presence count in the chat header", () => {
+  it("shows the room presence count in the room header", () => {
     seedRoom("session=ses-7");
     presenceMock.mockReturnValue({ members: [{ name: "a" }, { name: "b" }] });
     render(<HomeClient />);
-    expect(screen.getByText(/2 here/)).toBeDefined();
+    // the room header counts the humans presence reports, not just the self entry
+    expect(screen.getByText(/2 humans/)).toBeDefined();
   });
 
   it("shows a sessions load error with retry", async () => {
