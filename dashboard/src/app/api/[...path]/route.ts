@@ -75,7 +75,11 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
   }
   if (browserAuth) headers.set("authorization", browserAuth);
 
-  const body = method === "get" ? undefined : await req.text();
+  // A bodyless POST is legitimate (stream-ticket, interrupt): forwarding an
+  // empty string with a JSON content-type makes the daemon reject the request
+  // as malformed JSON, so only declare a body when the browser sent one.
+  const rawBody = method === "get" ? "" : await req.text();
+  const body = rawBody.length > 0 ? rawBody : undefined;
   if (body !== undefined) headers.set("content-type", req.headers.get("content-type") ?? "application/json");
 
   // SSE streams are long-lived by design — the 30s timeout is for REST only.
