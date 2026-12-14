@@ -11,6 +11,7 @@ import { RoomView } from "@/components/room/RoomView";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Button, Sheet } from "@/components/ui";
 import { OnboardingTour } from "@/components/OnboardingTour";
+import { ProjectSheet } from "@/components/ProjectSheet";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useProjects } from "@/hooks/useProjects";
 import { useAuth } from "@/hooks/useAuth";
@@ -92,6 +93,8 @@ function HomeInner() {
   // Secondary surfaces (diagram, agents, workspace) open on demand: the room
   // stays the only thing stacked under the header.
   const [sheet, setSheet] = useState<null | "diagram" | "agents" | "workspace">(null);
+  const [openProjectId, setOpenProjectId] = useState<string | null>(null);
+  const [composerProjectId, setComposerProjectId] = useState<string | undefined>(undefined);
   const copyTimer = useRef<number | null>(null);
   // Sidebar drawer: open on desktop, closed on phones unless the user chose
   // otherwise. The phone default adjusts during render (React's "adjust
@@ -507,6 +510,7 @@ function HomeInner() {
             projectsLoading={projectsLoading}
             projectsError={projectsError}
             onCreateProject={addProject}
+            onOpenProject={setOpenProjectId}
             selectedSessionId={selectedSessionId}
             onSelectSession={handleSelectSession}
           />
@@ -608,7 +612,7 @@ function HomeInner() {
               onClose={() => setSheet(null)}
               title="Session diagram"
               description={selectedSession ? `${selectedSession.task.member} · ${selectedSession.status}` : undefined}
-              width="lg"
+              width="xl"
             >
               <div className="space-y-4">
                 <NodePalette onSelect={handleAddAgent} />
@@ -645,7 +649,7 @@ function HomeInner() {
                 </div>
               </div>
             </Sheet>
-            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="lg">
+            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="xl">
               <ErrorBoundary>
                 <AgentManager />
               </ErrorBoundary>
@@ -667,9 +671,13 @@ function HomeInner() {
               </Button>
             </div>
             <ErrorBoundary>
-              <SessionComposer projects={projects} onCreateSession={handleSelectSession} />
+              <SessionComposer
+                projects={projects}
+                defaultProjectId={composerProjectId}
+                onCreateSession={handleSelectSession}
+              />
             </ErrorBoundary>
-            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="lg">
+            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="xl">
               <ErrorBoundary>
                 <AgentManager />
               </ErrorBoundary>
@@ -677,6 +685,20 @@ function HomeInner() {
           </div>
         )}
       </main>
+      <ProjectSheet
+        project={projects.find((p) => p.id === openProjectId) ?? null}
+        sessions={sessions.filter((s) => s.projectId === openProjectId)}
+        onClose={() => setOpenProjectId(null)}
+        onAskAtlas={(projectId) => {
+          setComposerProjectId(projectId);
+          setOpenProjectId(null);
+          handleCloseSession();
+        }}
+        onSelectSession={(sessionId) => {
+          setOpenProjectId(null);
+          handleSelectSession(sessionId);
+        }}
+      />
       <OnboardingTour />
       </div>
   );

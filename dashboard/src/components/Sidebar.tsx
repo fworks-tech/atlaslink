@@ -52,6 +52,7 @@ export function Sidebar({
   projectsLoading,
   projectsError,
   onCreateProject,
+  onOpenProject,
   selectedSessionId,
   onSelectSession,
 }: {
@@ -59,6 +60,7 @@ export function Sidebar({
   projectsLoading: boolean;
   projectsError: string | null;
   onCreateProject: (name: string) => Promise<Project | null>;
+  onOpenProject?: (projectId: string) => void;
   selectedSessionId?: string;
   onSelectSession: (id: string) => void;
 }) {
@@ -181,15 +183,30 @@ export function Sidebar({
               const expanded = expandedProjects.has(project.id);
 
               return (
-                <div key={project.id} className="mb-1">
-                  <button
-                    onClick={() => toggle(project.id)}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground hover:bg-raised transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                  >
-                    <span className="text-muted text-xs">{expanded ? "▼" : "▶"}</span>
-                    <span className="truncate">{project.name}</span>
-                    <span className="ml-auto font-mono text-xs text-muted">{projectSessions.length}</span>
-                  </button>
+                <div key={project.id} className="group mb-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => toggle(project.id)}
+                      aria-expanded={expanded}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                    >
+                      <span className="text-xs text-muted">{expanded ? "▼" : "▶"}</span>
+                      <span className="truncate">{project.name}</span>
+                      <span className="ml-auto font-mono text-xs text-muted">{projectSessions.length}</span>
+                    </button>
+                    {onOpenProject ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Open ${project.name}`}
+                        title="Open project"
+                        className="shrink-0 px-2"
+                        onClick={() => onOpenProject(project.id)}
+                      >
+                        ⤢
+                      </Button>
+                    ) : null}
+                  </div>
                   {expanded && (
                     <div className="ml-3">
                       {Array.from(groups.entries()).map(([label, items]) => (

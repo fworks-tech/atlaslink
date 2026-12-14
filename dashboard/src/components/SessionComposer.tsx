@@ -27,13 +27,23 @@ const SAMPLE_PROMPTS = [
 
 export function SessionComposer({
   projects,
+  defaultProjectId,
   onCreateSession,
 }: {
   projects: Project[];
+  /** A project the reader picked elsewhere (project sheet) starts preselected. */
+  defaultProjectId?: string;
   onCreateSession: (sessionId: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [projectId, setProjectId] = useState<string>("");
+  const [projectId, setProjectId] = useState<string>(defaultProjectId ?? "");
+  // a project picked elsewhere (project sheet) preselects during render, the
+  // same adjust-state pattern the room uses, so no effect round-trip is needed
+  const [appliedDefault, setAppliedDefault] = useState<string | undefined>(defaultProjectId);
+  if (defaultProjectId && defaultProjectId !== appliedDefault) {
+    setAppliedDefault(defaultProjectId);
+    setProjectId(defaultProjectId);
+  }
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; kind: "success" | "error" } | null>(null);
