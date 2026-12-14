@@ -1,21 +1,30 @@
 import type { SessionStatus } from "@/lib/types";
+import { Badge } from "@/components/ui";
+import type { Tone } from "@/design/tokens";
 
-const STATUS_STYLE: Record<SessionStatus, string> = {
-  queued: "border-warn/30 bg-warn/15 text-warn",
-  running: "border-accent/30 bg-accent/15 text-accent",
-  awaiting_input: "border-accent/30 bg-accent/10 text-accent animate-pulse",
-  succeeded: "border-ok/30 bg-ok/15 text-ok",
-  failed: "border-danger/30 bg-danger/15 text-danger",
-  cancelled: "border-line bg-line text-muted",
+/** A parked ask is the one status that waits on a human — it gets the gold. */
+const TONE: Record<SessionStatus, Tone> = {
+  queued: "warn",
+  running: "accent",
+  awaiting_input: "gold",
+  succeeded: "ok",
+  failed: "danger",
+  cancelled: "neutral",
 };
 
-export function StatusBadge({ status }: { status: SessionStatus }) {
+const LABEL: Record<SessionStatus, string> = {
+  queued: "queued",
+  running: "running",
+  awaiting_input: "waiting on you",
+  succeeded: "succeeded",
+  failed: "failed",
+  cancelled: "cancelled",
+};
+
+export function StatusBadge({ status, compact = false }: { status: SessionStatus; compact?: boolean }) {
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${STATUS_STYLE[status]}`}
-    >
-      <span className="h-1.5 w-1.5 rounded-full bg-current" />
-      {status}
-    </span>
+    <Badge tone={TONE[status]} dot={!compact} title={`session ${status}`}>
+      {LABEL[status]}
+    </Badge>
   );
 }
