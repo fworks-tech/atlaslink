@@ -9,6 +9,7 @@ import {
   readWorkspaceFile,
   type WorkspaceCommit,
 } from "@/lib/api";
+import { Button, EmptyState, Field, SectionHeader } from "@/components/ui";
 
 // git's well-known empty-tree object — diffing the oldest commit against it
 // shows the initial tree without teaching the server new rev syntax.
@@ -103,9 +104,12 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   };
 
   return (
-    <div className="rounded-xl border border-line bg-surface p-4" data-testid="workspace-panel">
-      <div className="text-sm font-medium text-foreground">Workspace · shared canvas</div>
-      <p className="mt-1 text-xs text-muted">Every run pins its outcome here — browse, diff, and commit with attribution.</p>
+    <div className="space-y-4" data-testid="workspace-panel">
+      <SectionHeader
+        eyebrow="shared canvas"
+        title="Workspace"
+        description="Every run pins its outcome here. Browse the tree, read a diff, commit with attribution."
+      />
       {error && (
         <div role="alert" className="mt-2 text-xs text-danger">
           {error}
@@ -114,8 +118,10 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
       <div className="mt-3 grid gap-4 md:grid-cols-[0.9fr_1.1fr]">
         <div className="min-w-0">
           <div className="text-[11px] uppercase tracking-widest text-muted">files</div>
-          <ul className="mt-1 max-h-56 overflow-auto rounded-lg border border-line bg-raised p-1">
-            {files.length === 0 && <li className="px-2 py-1 text-xs text-muted">No files yet — runs land here.</li>}
+          <ul className="mt-1 max-h-56 overflow-auto rounded-card border border-line bg-raised/60 p-1">
+            {files.length === 0 && (
+              <li className="px-2 py-6 text-center text-xs text-muted">No files yet. The first run lands here.</li>
+            )}
             {files.map((f) => (
               <li key={f}>
                 <button
@@ -130,8 +136,8 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
             ))}
           </ul>
           <div className="mt-3 text-[11px] uppercase tracking-widest text-muted">history</div>
-          <ul className="mt-1 max-h-56 overflow-auto rounded-lg border border-line bg-raised p-1">
-            {commits.length === 0 && <li className="px-2 py-1 text-xs text-muted">No commits yet.</li>}
+          <ul className="mt-1 max-h-56 overflow-auto rounded-card border border-line bg-raised/60 p-1">
+            {commits.length === 0 && <li className="px-2 py-6 text-center text-xs text-muted">No commits yet.</li>}
             {commits.map((c, i) => (
               <li key={c.sha}>
                 <button
@@ -147,38 +153,36 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
           </ul>
         </div>
         <div className="min-w-0">
+          {diff === null && content === null ? (
+            <EmptyState
+              title="Pick a file or a commit"
+              body="A file opens read-only. A commit opens the diff against its parent."
+            />
+          ) : null}
           {diff !== null && (
             <div>
               <div className="text-[11px] uppercase tracking-widest text-muted" title={diffTitle}>diff</div>
-              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-2 font-mono text-[11px] text-foreground">{diff}</pre>
+              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-line bg-raised/60 p-2 font-mono text-[11px] text-foreground">{diff}</pre>
             </div>
           )}
           {content !== null && selectedFile && (
             <div>
               <div className="truncate text-[11px] uppercase tracking-widest text-muted" title={selectedFile}>{selectedFile}</div>
-              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-raised p-2 font-mono text-[11px] text-foreground">{content}</pre>
+              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-line bg-raised/60 p-2 font-mono text-[11px] text-foreground">{content}</pre>
             </div>
           )}
-          <form onSubmit={submitCommit} className="mt-3">
-            <label htmlFor="workspace-commit-message" className="text-[11px] uppercase tracking-widest text-muted">
-              commit working tree{sessionId ? " · linked to this session" : ""}
-            </label>
-            <div className="mt-1 flex flex-col gap-2 sm:flex-row">
-              <input
-                id="workspace-commit-message"
+          <form onSubmit={submitCommit} className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="flex-1">
+              <Field
+                label={sessionId ? "commit working tree · linked to this session" : "commit working tree"}
                 value={message}
                 onChange={(e) => setMessage(e.target.value.slice(0, 2000))}
                 placeholder="What changed in the working tree…"
-                className="flex-1 rounded-lg border border-line bg-raised px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted/50 focus:border-accent/50"
               />
-              <button
-                type="submit"
-                disabled={busy || !message.trim()}
-                className="min-h-[44px] rounded-lg bg-accent/15 px-4 py-2 text-sm font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-40"
-              >
-                {busy ? "committing…" : "Commit"}
-              </button>
             </div>
+            <Button type="submit" variant="primary" busy={busy} disabled={!message.trim()}>
+              Commit
+            </Button>
           </form>
         </div>
       </div>

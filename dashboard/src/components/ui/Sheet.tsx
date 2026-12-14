@@ -24,7 +24,7 @@ export function Sheet({
   description?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
-  width?: "md" | "lg";
+  width?: "md" | "lg" | "xl";
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const lastFocus = useRef<Element | null>(null);
@@ -65,7 +65,7 @@ export function Sheet({
         tabIndex={-1}
         className={cn(
           "relative flex h-full w-full flex-col border-l border-line bg-surface shadow-pop focus:outline-none",
-          width === "lg" ? "sm:max-w-2xl" : "sm:max-w-md",
+          width === "xl" ? "sm:max-w-6xl" : width === "lg" ? "sm:max-w-2xl" : "sm:max-w-md",
         )}
       >
         <header className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
