@@ -120,14 +120,14 @@ describe("SessionComposer provider selector", () => {
 });
 
 describe("SessionComposer project requirement", () => {
-  it("disables submit until a project is selected", async () => {
+  it("lands in the inbox without asking, and still requires a project", async () => {
     const projects = [
       { id: "proj-1", name: "alpha", createdAt: new Date().toISOString() },
-      { id: "proj-2", name: "beta", createdAt: new Date().toISOString() },
+      { id: "proj-2", name: "inbox", createdAt: new Date().toISOString() },
     ];
     render(<SessionComposer projects={projects} onCreateSession={vi.fn()} />);
     const select = screen.getByLabelText("project") as HTMLSelectElement;
-    expect(select.value).toBe("");
+    expect(select.value).toBe("proj-2");
     const submit = screen.getByRole("button", { name: /ask atlas/i });
     expect(submit).toBeDisabled();
     fireEvent.change(select, { target: { value: "proj-1" } });
