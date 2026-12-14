@@ -9,12 +9,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ThemeToggle", () => {
-  it("starts from system preference when nothing is stored", () => {
+  it("starts on the identity palette when nothing is stored", () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
     render(<ThemeToggle />);
     const btn = screen.getByRole("button", { name: "Toggle theme" });
-    expect(btn.getAttribute("title")).toBe("theme: light");
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn.getAttribute("title")).toBe("theme: dark");
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("starts from the stored theme and toggles + persists", () => {
@@ -66,9 +66,9 @@ describe("resolveInitialTheme", () => {
     expect(resolveInitialTheme()).toBe("light");
   });
 
-  it("falls back to system preference, defaulting to dark", () => {
+  it("ignores the system preference and falls back to dark", () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
-    expect(resolveInitialTheme()).toBe("light");
+    expect(resolveInitialTheme()).toBe("dark");
     window.matchMedia = vi.fn().mockReturnValue({ matches: false }) as unknown as typeof window.matchMedia;
     expect(resolveInitialTheme()).toBe("dark");
   });

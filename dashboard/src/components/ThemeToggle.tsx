@@ -12,9 +12,8 @@ export function applyTheme(theme: Theme): void {
 }
 
 export function resolveInitialTheme(): Theme {
-  const stored = loadTheme();
-  if (stored) return stored;
-  return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  // identity first: dark unless the reader chose light (ADR-015)
+  return loadTheme() ?? "dark";
 }
 
 export default function ThemeToggle({ className }: { className?: string }) {
