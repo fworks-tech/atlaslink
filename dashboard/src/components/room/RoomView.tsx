@@ -232,10 +232,15 @@ export function RoomView({
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const model = useMemo(() => roomModel({ session, events, members, self }), [session, events, members, self]);
-  const turns = useMemo(
-    () => [...(session?.interaction ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at))),
-    [session],
-  );
+  const turns = useMemo(() => {
+    const sorted = [...(session?.interaction ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    // the parked question already owns the approval card — repeating it in the
+    // thread would show the same words twice
+    const parked = session?.nextStep?.prompt;
+    const last = sorted.at(-1);
+    if (parked && last && last.role !== "user" && String(last.content ?? "") === parked) return sorted.slice(0, -1);
+    return sorted;
+  }, [session]);
   const receipts = useMemo(() => {
     if (!assignReceipts) return new Map<number, ReceiptState>();
     return assignReceipts(turns.map((t) => ({ content: String(t.content ?? ""), ...(t.at ? { at: String(t.at) } : {}) })));
@@ -264,7 +269,7 @@ export function RoomView({
       </header>
 
       <div className="grid min-h-0 gap-4 lg:grid-cols-[250px_minmax(0,1fr)_260px]">
-        <aside aria-label="People in the room" className="min-w-0 space-y-4">
+        <aside aria-label="People in the room" className="order-2 min-w-0 space-y-4 lg:order-1">
           <ul className="space-y-2">
             {model.humans.map((p, i) => (
               <Fragment key={`human-${p.id}-${i}`}>
@@ -288,7 +293,7 @@ export function RoomView({
 
         <section
           aria-label="The room thread"
-          className="flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface/70"
+          className="order-1 flex min-h-[420px] min-w-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface/70 lg:order-2"
         >
           <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
             <div className="min-w-0">
@@ -328,7 +333,17 @@ export function RoomView({
             {turns.map((t, i) => {
               const isUser = t.role === "user";
               const receipt = isUser ? receipts.get(i) : undefined;
-              const name = isUser ? (t.authorId ? t.authorId.slice(0, 8) : "you") : t.role === "atlas" ? "ATLAS" : (t.member ?? "member");
+              // humans answer to a name: the signed-in user is "you", another
+              // member resolves through the roster before falling back to the id
+              const rosterName = t.authorId ? members.find((m) => m.id === t.authorId)?.name : undefined;
+              const name = isUser
+                ? !t.authorId || t.authorId === self?.id
+                  ? "you"
+                  : (rosterName ?? t.authorId.slice(0, 8))
+                : t.member && t.member !== "atlas"
+                  ? t.member
+                  : "ATLAS";
+              const isRootAgent = !isUser && (t.member === undefined || t.member === "atlas");
               return (
                 <article key={`${t.at}-${i}`} data-testid="room-turn" className="flex gap-2">
                   <span
@@ -345,7 +360,7 @@ export function RoomView({
                       <span className="rounded border border-line px-1.5 py-0.5 text-[9px] uppercase tracking-widest text-muted">
                         {isUser ? "human" : "agent"}
                       </span>
-                      {!isUser && t.role === "atlas" ? <span className="text-[11px] text-muted">root</span> : null}
+                      {isRootAgent ? <span className="text-[11px] text-muted">root</span> : null}
                       {receipt ? (
                         <span
                           className={`ml-auto font-mono text-[11px] ${receipt === "failed" ? "text-danger" : "text-muted"}`}
@@ -489,7 +504,7 @@ export function RoomView({
           ) : null}
         </section>
 
-        <aside aria-label="Run chain" className="min-w-0">
+        <aside aria-label="Run chain" className="order-3 min-w-0">
           <ol className="space-y-0">
             {model.chain.nodes.map((node, i) => (
               <div key={node.id}>
