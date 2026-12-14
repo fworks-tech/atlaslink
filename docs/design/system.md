@@ -108,7 +108,7 @@ projects; "inbox" is the default and is never deletable.
 
 ### 4.4 Start a session
 
-The composer is one large prompt field with the primary action `Start session`.
+The composer is one large prompt field with the primary action `Ask Atlas`.
 Project, agent, provider and model live under an `Options` disclosure, prefilled
 with the last choice. Three suggestions, contextual to the selected project —
 not a 13-item rotating list.
@@ -125,7 +125,8 @@ thread.
 
 Five steps, one sentence each, anchored to the element they describe:
 composer → presence → thread → approval gate → diagram. `Esc` or `Skip` ends it;
-`atlaslink:ui:tour` records completion; the header's `?` replays it.
+`atlaslink:ui:tour` records completion; the header's `?` button replays it via
+`/atlas?tour=1`.
 
 ## 5. Checklist for a new screen
 

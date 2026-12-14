@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useCost } from "@/hooks/useCost";
 import { useCostHistory } from "@/hooks/useCostHistory";
 import type { CostBucket } from "@/lib/api";
+import { chartPalette } from "@/design/tokens";
+import { Badge, EmptyState, SectionHeader } from "@/components/ui";
 import {
   aggregateBuckets,
   rankAgents,
@@ -15,7 +17,7 @@ import {
 // fixed categorical palette — visible agents take colors by rank (highest
 // spend first) so the legend never reshuffles between renders or window
 // changes; the last swatch is reserved for the "+N more" overflow segment
-const PALETTE = ["#7dd3fc", "#86efac", "#fcd34d", "#f0abfc", "#fda4af", "#93c5fd", "#5eead4", "#fdba74"];
+const PALETTE = [...chartPalette];
 const OVERFLOW_COLOR = PALETTE[PALETTE.length - 1];
 
 const GRANULARITIES: CostGranularity[] = ["daily", "weekly", "monthly"];
@@ -113,13 +115,17 @@ export default function CostPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-6 py-8">
-      <header className="mb-6">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">Cost</h1>
-        <p className="mt-2 text-sm leading-6 text-muted">LLM spend by agent and day.</p>
-      </header>
-      <Link href="/" className="text-sm text-muted underline hover:text-foreground">
-        ← Back to diagram
-      </Link>
+      <SectionHeader
+        eyebrow="Workspace"
+        title="Costs"
+        description="What the agents spent, by day and by member."
+        actions={
+          <Link href="/atlas" className="text-sm text-muted underline underline-offset-2 hover:text-foreground">
+            ← Back to the room
+          </Link>
+        }
+        className="mb-6"
+      />
       {error ? (
         <div role="alert" className="mt-6 rounded-xl border border-danger/30 bg-danger/10 p-3 text-sm text-danger">
           Couldn&apos;t load cost data ({error}).{" "}
@@ -129,10 +135,16 @@ export default function CostPage() {
         <p className="mt-6 text-sm text-muted">Loading…</p>
       ) : (
         <>
-          <div className="mt-6 flex flex-wrap gap-3 text-sm">
-            <span className="rounded bg-raised px-2 py-1 text-muted">{total.promptTokens.toLocaleString()} in tok</span>
-            <span className="rounded bg-raised px-2 py-1 text-muted">{total.completionTokens.toLocaleString()} out tok</span>
-            <span className="rounded bg-accent/20 px-2 py-1 text-accent">${total.stepCost.toFixed(4)}</span>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Badge tone="neutral" uppercase={false}>
+              {total.promptTokens.toLocaleString()} tokens in
+            </Badge>
+            <Badge tone="neutral" uppercase={false}>
+              {total.completionTokens.toLocaleString()} tokens out
+            </Badge>
+            <Badge tone="accent" uppercase={false}>
+              ${total.stepCost.toFixed(4)}
+            </Badge>
           </div>
           {history.error ? (
             <div role="alert" className="mt-6 rounded-xl border border-danger/30 bg-danger/10 p-3 text-sm text-danger">
@@ -145,7 +157,11 @@ export default function CostPage() {
             <HistoryChart buckets={history.buckets} />
           )}
           {breakdown.length === 0 ? (
-            <p className="mt-6 text-sm text-muted">No token usage recorded yet. Run a session with a provider that reports usage.</p>
+            <EmptyState
+              className="mt-6"
+              title="No spend recorded yet"
+              body="Run a session with a provider that reports usage and the breakdown lands here."
+            />
           ) : (
             <table className="mt-6 w-full text-left text-sm">
               <thead className="text-muted">

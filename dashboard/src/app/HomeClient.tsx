@@ -6,11 +6,11 @@ import { Sidebar } from "@/components/Sidebar";
 import { SessionComposer } from "@/components/SessionComposer";
 import { NodePalette } from "@/components/NodePalette";
 import { SocietyDiagram } from "@/components/SocietyDiagram";
-import { SessionList } from "@/components/SessionList";
 import { SessionInspector } from "@/components/SessionInspector";
-import { SessionThread } from "@/components/SessionThread";
 import { RoomView } from "@/components/room/RoomView";
-import { ApprovalInbox } from "@/components/ApprovalInbox";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Button, Sheet } from "@/components/ui";
+import { OnboardingTour } from "@/components/OnboardingTour";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useProjects } from "@/hooks/useProjects";
 import { useAuth } from "@/hooks/useAuth";
@@ -29,7 +29,28 @@ import type { MemberDirectoryEntry } from "@/lib/types";
 import { useRoomPresence } from "@/hooks/useRoomPresence";
 import { useDeliveryReceipts } from "@/hooks/useDeliveryReceipts";
 import type { GraphMode } from "@/lib/graph";
-import type { BridgeEvent } from "@/lib/types";
+import type { BridgeEvent, Session } from "@/lib/types";
+
+/** One line that tells the reader what the session needs from them. */
+function sessionSentence(session: Session | null): string {
+  if (!session) return "Nothing selected yet.";
+  switch (session.status) {
+    case "awaiting_input":
+      return "Atlas is waiting on your answer below. Approve, reject, or reply in your own words.";
+    case "running":
+      return "The room is live. Follow the run as it happens, or steer it from the composer.";
+    case "queued":
+      return "Queued. The room starts as soon as an agent picks it up.";
+    case "succeeded":
+      return "This run finished. Ask a follow-up to keep the same thread going.";
+    case "failed":
+      return "The run failed. Check the record, then resume or start a new session.";
+    case "cancelled":
+      return "This run was cancelled. Resume it or start a new session.";
+    default:
+      return "The session as a live room.";
+  }
+}
 
 // Typing heartbeats older than this drop out of the indicator.
 const TYPING_FRESH_MS = 6000;
@@ -68,6 +89,9 @@ function HomeInner() {
   // drops the first palette agent, so the live diagram renders untouched.
   const drafts = useDraftFlow(selectedSessionId ?? "");
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  // Secondary surfaces (diagram, agents, workspace) open on demand: the room
+  // stays the only thing stacked under the header.
+  const [sheet, setSheet] = useState<null | "diagram" | "agents" | "workspace">(null);
   const copyTimer = useRef<number | null>(null);
   // Sidebar drawer: open on desktop, closed on phones unless the user chose
   // otherwise. The phone default adjusts during render (React's "adjust
@@ -500,56 +524,41 @@ function HomeInner() {
       <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="home-main">
         {selectedSessionId ? (
           <div className="mx-auto max-w-6xl px-4 sm:px-8 py-4 sm:py-12">
-            <div className="mb-4 flex flex-wrap items-center gap-2">
+            <div className="mb-3 flex flex-wrap items-center gap-1.5">
               {renderSidebarToggle()}
-              <button
-                type="button"
-                onClick={handleCloseSession}
-      className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-raised px-3 py-1.5 text-sm text-foreground hover:bg-raised/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent transition-colors md:hidden"
-              >
-                ← Back to composer
-              </button>
-              <span className="rounded bg-line px-2 py-1 font-mono text-xs text-muted">{selectedSessionId.slice(0, 20)}…</span>
-              {(() => {
-                const tweakProvider = selectedSession?.tweaks?.provider;
-                const tweakModel = (selectedSession?.tweaks?.member as Record<string, unknown> | undefined)?.model;
-                return typeof tweakProvider === "string" && tweakProvider.length > 0 ? (
-                  <span data-testid="session-provider-badge" className="rounded bg-line px-2 py-1 text-xs text-muted">
-                    {tweakProvider}
-                    {typeof tweakModel === "string" && tweakModel.length > 0 ? ` · ${tweakModel}` : ""}
-                  </span>
-                ) : null;
-              })()}
-              <label htmlFor="diagram-mode" className="text-xs text-muted">Diagram</label>
-              <select
-                id="diagram-mode"
-                value={mode}
-                onChange={(e) => {
-                  const p = new URLSearchParams(searchParams.toString());
-                  p.set("mode", e.target.value);
-                  if (isDiagramMode(e.target.value)) saveDiagramMode(e.target.value);
-                  router.push(`?${p.toString()}`);
-                }}
-                className="rounded border border-line bg-raised px-2 py-1 text-xs text-foreground"
-              >
-                <option value="chain">chain</option>
-                <option value="fanout">fanout</option>
-                <option value="full">full DAG</option>
-              </select>
-              <button
-                onClick={() => void handleCopyLink()}
-                className="rounded bg-accent px-2 py-1 text-xs text-background hover:bg-accent/80"
-              >
-                copy link
-              </button>
-              <span role="status" aria-live="polite" className="text-xs text-muted">
-                {copyState === "copied" ? "Copied!" : copyState === "failed" ? "Copy failed" : ""}
+              <Button variant="ghost" size="sm" onClick={handleCloseSession} className="md:hidden">
+                ← New session
+              </Button>
+              <span className="min-w-0 flex-1" />
+              <Button variant="ghost" size="sm" data-tour="diagram" onClick={() => setSheet("diagram")}>
+                Diagram
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setSheet("agents")}>
+                Agents
+              </Button>
+              {selectedProjectId ? (
+                <Button variant="ghost" size="sm" onClick={() => setSheet("workspace")}>
+                  Workspace
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="sm" onClick={() => void handleCopyLink()}>
+                {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy link"}
+              </Button>
+              <span role="status" aria-live="polite" className="sr-only">
+                {copyState === "copied" ? "Link copied" : copyState === "failed" ? "Copy failed" : ""}
               </span>
-              {selectedProjectId && <span className="text-xs text-muted">project {selectedProjectId.slice(0, 8)}…</span>}
             </div>
-            <header className="mb-6">
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground" style={{ fontFamily: "var(--font-display)" }}>The room, live.</h1>
-              <p className="mt-2 text-sm leading-6 text-muted">The session as a live diagram. Reasoning, tools, and decisions stay on the record. Click any card to inspect. {selectedSession?.status === "awaiting_input" ? "Atlas is awaiting your input. Reply below." : ""}</p>
+            <header className="mb-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1
+                  className="min-w-0 truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl"
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {selectedSession?.task.prompt ?? "This room"}
+                </h1>
+                {selectedSession ? <StatusBadge status={selectedSession.status} /> : null}
+              </div>
+              <p className="mt-1.5 text-sm leading-6 text-muted">{sessionSentence(selectedSession)}</p>
             </header>
             {sharedSessionGone ? (
               <div role="alert" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm text-gold">
@@ -592,73 +601,83 @@ function HomeInner() {
                   }
                 />
               </ErrorBoundary>
-              <details className="rounded-xl border border-line bg-surface/30 p-3">
-                <summary className="cursor-pointer text-xs uppercase tracking-widest text-muted">Session diagram &amp; inspector</summary>
-                <div className="mt-4 space-y-6">
-              <ErrorBoundary>
-                <NodePalette onSelect={handleAddAgent} />
-                <SocietyDiagram
-                  selectedSessionId={selectedSessionId}
-                  mode={mode}
-                  onNodeClick={handleNodeClick}
-                  selectedNodeId={selectedNodeId}
-                  draftNodes={drafts.draftNodes}
-                  draftEdges={drafts.draftEdges}
-                  onDraftDrop={drafts.addDraftNode}
-                  onDraftConnect={drafts.connectDraft}
-                  onDraftNodesChange={drafts.applyDraftChanges}
-                />
-              </ErrorBoundary>
-              <ApprovalInbox onSelect={handleSelectSession} />
-              {typingNames.length > 0 ? (
-                <div role="status" aria-live="polite" data-testid="typing-indicator" className="text-xs text-muted">
-                  {typingNames.length === 1
-                    ? `${typingNames[0]} is typing…`
-                    : `${typingNames.join(", ")} are typing…`}
-                </div>
-              ) : null}
-              <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
-                <SessionList onSelect={handleSelectSession} />
-                <div className="min-w-0 space-y-4">
-                  <SessionThread session={selectedSession} events={mergedEvents} members={members} onJump={(id) => handleNodeClick(id, "thread", {})} onReply={(t) => setReply({ sid: selectedSessionId, target: t })} assignReceipts={selectedSession ? (turns) => assign(selectedSession.sessionId, selectedSession.correlationId, turns) : undefined} />
-                  {selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
-                    <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
-                  ) : null}
-                </div>
-              </div>
-                </div>
-              </details>
             </div>
             <SessionInspector open={Boolean(inspectorNode)} onClose={handleCloseInspector} session={selectedSession} events={mergedEvents} selectedNode={inspectorNode} contextLoading={inspectorContextLoading} onConfigChange={handleNodeConfigChange} />
-            {selectedProjectId ? (
-              <div className="mt-6">
+            <Sheet
+              open={sheet === "diagram"}
+              onClose={() => setSheet(null)}
+              title="Session diagram"
+              description={selectedSession ? `${selectedSession.task.member} · ${selectedSession.status}` : undefined}
+              width="lg"
+            >
+              <div className="space-y-4">
+                <NodePalette onSelect={handleAddAgent} />
                 <ErrorBoundary>
-                  <WorkspacePanel key={selectedProjectId} projectId={selectedProjectId} sessionId={selectedSessionId} />
+                  <SocietyDiagram
+                    selectedSessionId={selectedSessionId}
+                    mode={mode}
+                    onNodeClick={handleNodeClick}
+                    selectedNodeId={selectedNodeId}
+                    draftNodes={drafts.draftNodes}
+                    draftEdges={drafts.draftEdges}
+                    onDraftDrop={drafts.addDraftNode}
+                    onDraftConnect={drafts.connectDraft}
+                    onDraftNodesChange={drafts.applyDraftChanges}
+                  />
                 </ErrorBoundary>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted">Layout</span>
+                  {(["chain", "fanout", "full"] as const).map((option) => (
+                    <Button
+                      key={option}
+                      size="sm"
+                      variant={mode === option ? "secondary" : "ghost"}
+                      onClick={() => {
+                        if (isDiagramMode(option)) saveDiagramMode(option);
+                        const params = new URLSearchParams(searchParams.toString());
+                        params.set("mode", option);
+                        router.push(`?${params.toString()}`);
+                      }}
+                    >
+                      {option === "full" ? "full DAG" : option}
+                    </Button>
+                  ))}
+                </div>
               </div>
-            ) : null}
-            <div className="mt-6">
+            </Sheet>
+            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="lg">
               <ErrorBoundary>
                 <AgentManager />
               </ErrorBoundary>
-            </div>
+            </Sheet>
+            {selectedProjectId ? (
+              <Sheet open={sheet === "workspace"} onClose={() => setSheet(null)} title="Project workspace" description={selectedProjectId} width="lg">
+                <ErrorBoundary>
+                  <WorkspacePanel key={selectedProjectId} projectId={selectedProjectId} sessionId={selectedSessionId} />
+                </ErrorBoundary>
+              </Sheet>
+            ) : null}
           </div>
         ) : (
           <div className="px-4 pt-4 sm:px-8 sm:pt-8">
-            <div className="mx-auto max-w-2xl">
+            <div className="mx-auto flex max-w-2xl items-center justify-between gap-2">
               {renderSidebarToggle()}
+              <Button variant="ghost" size="sm" onClick={() => setSheet("agents")}>
+                Agents
+              </Button>
             </div>
             <ErrorBoundary>
               <SessionComposer projects={projects} onCreateSession={handleSelectSession} />
             </ErrorBoundary>
-            <div className="mx-auto mt-6 max-w-2xl">
+            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="lg">
               <ErrorBoundary>
                 <AgentManager />
               </ErrorBoundary>
-            </div>
+            </Sheet>
           </div>
         )}
       </main>
+      <OnboardingTour />
       </div>
   );
 }

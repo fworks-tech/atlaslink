@@ -258,7 +258,7 @@ export function RoomView({
   return (
     <div className="flex min-h-0 flex-col gap-4" data-testid="room-view">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <span className="rounded-full border border-line bg-surface/60 px-3 py-1 text-xs text-foreground">
+        <span data-tour="presence" className="rounded-full border border-line bg-surface/60 px-3 py-1 text-xs text-foreground">
           {model.counts.humans} human{model.counts.humans === 1 ? "" : "s"} · {model.counts.agents} agent
           {model.counts.agents === 1 ? "" : "s"} in the room
         </span>
@@ -328,7 +328,7 @@ export function RoomView({
             </div>
           ) : null}
 
-          <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3" data-testid="room-turns">
+          <div ref={listRef} data-tour="thread" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3" data-testid="room-turns">
             {turns.length === 0 ? <p className="text-xs text-muted">No turns yet. Hand the room a task.</p> : null}
             {turns.map((t, i) => {
               const isUser = t.role === "user";
@@ -377,7 +377,7 @@ export function RoomView({
             })}
 
             {awaiting && question ? (
-              <div className="rounded-xl border border-gold/50 bg-gold/5 p-3" data-testid="room-approval">
+              <div className="rounded-xl border border-gold/50 bg-gold/5 p-3" data-testid="room-approval" data-tour="approval">
                 <div className="text-[10px] uppercase tracking-widest text-gold">● Atlas asks · waiting on you</div>
                 <p className="mt-1 text-sm text-foreground">{question}</p>
                 {session?.question?.context ? <p className="mt-1 text-xs text-muted">{session.question.context}</p> : null}
@@ -404,7 +404,7 @@ export function RoomView({
           </div>
 
           {typing.length > 0 ? (
-            <div className="px-4 pb-1 text-[11px] text-muted" role="status" aria-live="polite">
+            <div className="px-4 pb-1 text-[11px] text-muted" role="status" aria-live="polite" data-testid="typing-indicator">
               {typing.length === 1 ? `${typing[0]} is typing…` : `${typing.slice(0, -1).join(", ")} and ${typing.slice(-1)} are typing…`}
             </div>
           ) : null}

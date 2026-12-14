@@ -4,8 +4,26 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { login, registerAccount, ApiError } from "@/lib/api";
 import FadeIn from "@/components/FadeIn";
+import { Button, Callout, Field } from "@/components/ui";
 
 type Mode = "login" | "register";
+
+const COPY: Record<Mode, { title: string; body: string; action: string; switchLead: string; switchAction: string }> = {
+  login: {
+    title: "Welcome back",
+    body: "Sign in to pick up your sessions, projects and agents.",
+    action: "Sign in",
+    switchLead: "No account yet?",
+    switchAction: "Create one",
+  },
+  register: {
+    title: "Create your Atlas",
+    body: "One account, your own workspace. Atlas and your agents join you there.",
+    action: "Create account",
+    switchLead: "Already registered?",
+    switchAction: "Sign in",
+  },
+};
 
 export default function LoginPage() {
   const router = useRouter();
@@ -15,101 +33,115 @@ export default function LoginPage() {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [touched, setTouched] = useState<{ email: boolean; password: boolean; confirm: boolean }>({
+    email: false,
+    password: false,
+    confirm: false,
+  });
 
-  const submit = async (e: React.FormEvent) => {
+  const copy = COPY[mode];
+  const emailError = touched.email && email.trim().length > 0 && !email.includes("@") ? "Enter a valid email." : null;
+  const passwordError =
+    touched.password && mode === "register" && password.length > 0 && password.length < 8
+      ? "Use at least 8 characters."
+      : null;
+  const confirmError =
+    touched.confirm && mode === "register" && confirm.length > 0 && confirm !== password ? "Passwords do not match." : null;
+  const invalid = Boolean(emailError || passwordError || confirmError);
+
+  const submit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
     setError(null);
     if (mode === "register" && password !== confirm) {
-      setError("passwords do not match");
+      setTouched((t) => ({ ...t, confirm: true }));
       return;
     }
     setBusy(true);
     try {
       if (mode === "login") await login(email.trim(), password);
       else await registerAccount(email.trim(), password);
-      router.push("/atlas");
+      // a fresh account lands in the composer with the tour already offered
+      router.replace(mode === "register" ? "/atlas?tour=1" : "/atlas");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong. Try again");
+      setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <main className="flex min-h-[80vh] flex-col items-center justify-center px-4 py-10">
-      <FadeIn className="w-full max-w-sm">
-        <div className="rounded-xl border border-line bg-surface/80 p-6 backdrop-blur-sm">
-          <h1 className="text-xl font-semibold text-foreground">
-            {mode === "login" ? "Welcome back" : "Create your Atlas"}
-          </h1>
-          <p className="mt-1 text-xs text-muted">
-            {mode === "login" ? "Your sessions, projects and costs, per tenant." : "One account. Your own Atlas workspace."}
-          </p>
+  const switchMode = (): void => {
+    setMode(mode === "login" ? "register" : "login");
+    setError(null);
+    setTouched({ email: false, password: false, confirm: false });
+  };
 
-          <form onSubmit={submit} className="mt-5 flex flex-col gap-3">
-            <label className="flex flex-col gap-1 text-xs text-muted">
-              email
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="min-h-[44px] rounded-lg border border-line bg-raised px-3 py-2 text-base text-foreground outline-none focus:border-accent/50"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-xs text-muted">
-              password
-              <input
+  return (
+    <main className="flex min-h-[70vh] flex-col items-center justify-center px-4 py-10">
+      <FadeIn className="w-full max-w-sm">
+        <div className="rounded-panel border border-line bg-surface/80 p-6 shadow-card backdrop-blur-sm">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground" style={{ fontFamily: "var(--font-display)" }}>
+            {copy.title}
+          </h1>
+          <p className="mt-1 text-sm leading-6 text-muted">{copy.body}</p>
+
+          <form onSubmit={submit} className="mt-5 space-y-3" noValidate>
+            <Field
+              label="Email"
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              onBlur={() => setTouched((t) => ({ ...t, email: true }))}
+              error={emailError}
+            />
+            <Field
+              label="Password"
+              type="password"
+              required
+              minLength={mode === "register" ? 8 : undefined}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onBlur={() => setTouched((t) => ({ ...t, password: true }))}
+              hint={mode === "register" ? "At least 8 characters." : undefined}
+              error={passwordError}
+            />
+            {mode === "register" ? (
+              <Field
+                label="Confirm password"
                 type="password"
                 required
-                minLength={8}
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="min-h-[44px] rounded-lg border border-line bg-raised px-3 py-2 text-base text-foreground outline-none focus:border-accent/50"
+                autoComplete="new-password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                onBlur={() => setTouched((t) => ({ ...t, confirm: true }))}
+                error={confirmError}
               />
-            </label>
-            {mode === "register" && (
-              <label className="flex flex-col gap-1 text-xs text-muted">
-                confirm password
-                <input
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  value={confirm}
-                  onChange={(e) => setConfirm(e.target.value)}
-                  className="min-h-[44px] rounded-lg border border-line bg-raised px-3 py-2 text-base text-foreground outline-none focus:border-accent/50"
-                />
-              </label>
-            )}
+            ) : null}
 
-            <button
+            {error ? (
+              <Callout tone="danger" title="Could not continue">
+                {error}
+              </Callout>
+            ) : null}
+
+            <Button
               type="submit"
-              disabled={busy || !email.trim() || password.length === 0}
-              className="min-h-[44px] rounded-lg bg-accent/15 px-4 py-2 text-sm font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-40"
+              variant="primary"
+              className="w-full"
+              busy={busy}
+              disabled={invalid || !email.trim() || password.length === 0}
             >
-              {busy ? "…" : mode === "login" ? "Sign in" : "Create account"}
-            </button>
-            {error && <div role="alert" className="rounded bg-danger/10 px-3 py-2 text-xs text-danger">{error}</div>}
+              {copy.action}
+            </Button>
           </form>
 
           <p className="mt-4 text-xs text-muted">
-            {mode === "login" ? (
-              <>
-                No account yet?{" "}
-                <button type="button" onClick={() => { setMode("register"); setError(null); }} className="text-accent underline">
-                  Create one
-                </button>
-              </>
-            ) : (
-              <>
-                Already registered?{" "}
-                <button type="button" onClick={() => { setMode("login"); setError(null); }} className="text-accent underline">
-                  Sign in
-                </button>
-              </>
-            )}
+            {copy.switchLead}{" "}
+            <button type="button" onClick={switchMode} className="text-accent underline underline-offset-2">
+              {copy.switchAction}
+            </button>
           </p>
         </div>
       </FadeIn>

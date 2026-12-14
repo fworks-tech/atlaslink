@@ -73,6 +73,22 @@ export const space = [4, 8, 12, 16, 24, 32, 48] as const;
 
 export const motion = { fast: "150ms", base: "200ms", ease: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as const;
 
+/**
+ * Categorical chart palette. Ordered by emphasis: the top spender takes the
+ * accent, the rest walk the identity hues. Charts are the one place where
+ * colour distinguishes series rather than states.
+ */
+export const chartPalette = [
+  "#a78bfa",
+  "#f0b429",
+  "#3ddc97",
+  "#7dd3fc",
+  "#ff6b6b",
+  "#c4b5fd",
+  "#5eead4",
+  "#fdba74",
+] as const;
+
 /** Minimum touch target on phones — controls never render smaller. */
 export const TOUCH_TARGET_PX = 44;
 
