@@ -102,9 +102,15 @@ until a name is set, the room falls back to the email local part.
 
 ### 4.3 Project
 
-Created inline from the sidebar (`+ New project`, one field, Enter creates,
-optimistic insert, Esc cancels). The composer's project select lists the same
-projects; "inbox" is the default and is never deletable.
+Created inline from the sidebar (`+ New`, one field, Enter creates, optimistic
+insert, Esc cancels). Each project row has two affordances: the name expands the
+session tree, the `⤢` opens the project sheet. "inbox" is the default and is
+never deletable.
+
+The project sheet is the project's single home: title, session count, two tabs
+(`sessions` — every session with its state; `workspace` — the shared canvas),
+and one forward action, `Ask Atlas here`, which returns to the composer with the
+project preselected. A project is never a dead end with an empty list.
 
 ### 4.4 Start a session
 
@@ -116,10 +122,23 @@ not a 13-item rotating list.
 ### 4.5 The room
 
 Order of information, top to bottom: presence line (`2 humans · 3 agents`), the
-thread, the approval gate, the composer. The delegation chain sits in the right
-rail on desktop and below the thread on phones. Diagram, inspector and agent
-manager open from the toolbar (`Diagram`, `Agents`), never stacked under the
-thread.
+thread, the approval gate, the composer. On desktop the people rail and the
+delegation chain flank the thread; on phones the chain is hidden — the step list
+already tells that story and the chat is the page. Diagram, inspector, agents
+and workspace open from the toolbar (`Diagram`, `Agents`, `Workspace`), never
+stacked under the thread.
+
+The diagram fits itself from the live measured node boxes (not the library's
+`fitView`, which runs before a sheet has a width). It refits when the graph
+grows and stops the moment the reader pans or zooms.
+
+### 4.7 The workspace
+
+Reachable from the project sheet and from a session that belongs to a project.
+Two columns: tree + history on the left, the open file or diff on the right,
+commit box under it. Files render read-only in `<pre>`. An empty workspace says
+when content will appear ("The first run lands here") instead of showing a blank
+box.
 
 ### 4.6 First-run tour
 

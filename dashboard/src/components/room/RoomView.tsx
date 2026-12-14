@@ -504,7 +504,7 @@ export function RoomView({
           ) : null}
         </section>
 
-        <aside aria-label="Run chain" className="order-3 min-w-0">
+        <aside aria-label="Run chain" className="order-3 hidden min-w-0 lg:block">
           <ol className="space-y-0">
             {model.chain.nodes.map((node, i) => (
               <div key={node.id}>
