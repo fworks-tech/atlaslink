@@ -6,8 +6,8 @@ import { cn } from "./cn";
 
 /**
  * Right-hand drawer for secondary surfaces (inspector, agents, settings).
- * Focus moves into the sheet on open and returns to the trigger on close; Esc
- * and the backdrop close it. Rendered inline (no portal) so tests can query it.
+ * Rendered inline (no portal) so tests can query it; Tab is contained while
+ * aria-modal declares the background unavailable.
  */
 export function Sheet({
   open,
@@ -28,6 +28,12 @@ export function Sheet({
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
   const lastFocus = useRef<Element | null>(null);
+  // latest close callback kept out of the focus lifecycle: parents pass inline
+  // callbacks, so identity changes on every stream update must not refocus
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -36,7 +42,34 @@ export function Sheet({
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusable = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        panel.focus();
+        return;
+      }
+      const active = document.activeElement;
+      if (!panel.contains(active) || active === panel) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -45,18 +78,13 @@ export function Sheet({
       const previous = lastFocus.current;
       if (previous instanceof HTMLElement) previous.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="presentation">
-      <button
-        type="button"
-        aria-label="Close panel"
-        onClick={onClose}
-        className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
-      />
+      <div role="presentation" onClick={onClose} className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" />
       <div
         ref={panelRef}
         role="dialog"
@@ -77,7 +105,7 @@ export function Sheet({
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-raised hover:text-foreground"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-raised hover:text-foreground sm:h-8 sm:w-8"
           >
             ✕
           </button>

@@ -1,5 +1,7 @@
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+
+afterEach(cleanup);
 import { Badge, Button, Callout, Card, EmptyState, Field, SectionHeader, Sheet } from "./index";
 
 describe("Button", () => {
@@ -101,5 +103,59 @@ describe("Sheet", () => {
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("contains Tab inside the panel and wraps at both ends", () => {
+    const onClose = vi.fn();
+    render(
+      <Sheet open onClose={onClose} title="Inspector">
+        <button type="button">first body control</button>
+        <button type="button">last body control</button>
+      </Sheet>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Inspector" });
+    // the backdrop is presentation-only, not a keyboard stop before the dialog
+    expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
+    const buttons = screen.getAllByRole("button");
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+
+    last.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    dialog.focus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it("keeps focus and uses the latest onClose when its identity changes", () => {
+    const firstClose = vi.fn();
+    const secondClose = vi.fn();
+    const { rerender } = render(
+      <Sheet open onClose={firstClose} title="Inspector">
+        <input aria-label="Commit message" defaultValue="" />
+      </Sheet>,
+    );
+    const input = screen.getByLabelText("Commit message");
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    rerender(
+      <Sheet open onClose={secondClose} title="Inspector">
+        <input aria-label="Commit message" defaultValue="" />
+      </Sheet>,
+    );
+    // a new inline callback from the parent must not steal focus back
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(secondClose).toHaveBeenCalledTimes(1);
+    expect(firstClose).not.toHaveBeenCalled();
   });
 });
