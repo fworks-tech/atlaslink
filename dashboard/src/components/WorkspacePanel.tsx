@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commitWorkspace,
   deleteWorkspaceFile,
@@ -20,7 +20,7 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /**
  * Project workspace panel (Phase D): the shared git canvas — file browser,
- * inert viewer, commit history with diffs, and human commits attributed via
+ * attributed editor, commit history with diffs, and human commits via
  * the `user:` trailer (agent runs carry `session:`). Content renders in
  * <pre>, never as HTML.
  */
@@ -28,12 +28,17 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   const [files, setFiles] = useState<string[]>([]);
   const [commits, setCommits] = useState<WorkspaceCommit[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [content, setContent] = useState<string | null>(null);
+  // the editor is one loaded-file record: label, draft and mutation target
+  // cannot drift onto different files while a read is still pending
+  const [editor, setEditor] = useState<{ path: string; content: string } | null>(null);
+  const editorRef = useRef(editor);
+  useEffect(() => {
+    editorRef.current = editor;
+  }, [editor]);
+  const openSeq = useRef(0);
   const [diff, setDiff] = useState<string | null>(null);
   const [diffTitle, setDiffTitle] = useState("");
   const [message, setMessage] = useState("");
-  const [editPath, setEditPath] = useState("");
-  const [editContent, setEditContent] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,15 +68,17 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   }, [refresh]);
 
   const openFile = async (path: string): Promise<void> => {
+    const seq = ++openSeq.current;
     setSelectedFile(path);
+    setEditor(null);
     setDiff(null);
     try {
       const res = await readWorkspaceFile(projectId, path);
-      setContent(res.content);
-      setEditPath(path);
-      setEditContent(res.content);
+      // a slower earlier read must not land on the file selected after it
+      if (seq !== openSeq.current) return;
+      setEditor({ path, content: res.content });
     } catch (err) {
-      setContent(null);
+      if (seq !== openSeq.current) return;
       setError(err instanceof Error ? err.message : "cannot read file");
     }
   };
@@ -79,8 +86,9 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   const openCommit = async (index: number): Promise<void> => {
     const commit = commits[index];
     if (!commit) return;
+    openSeq.current += 1;
     setSelectedFile(null);
-    setContent(null);
+    setEditor(null);
     const parent = commits[index + 1]?.sha ?? EMPTY_TREE;
     setDiffTitle(`${parent.slice(0, 8)}…${commit.sha.slice(0, 8)} ${commit.message}`);
     try {
@@ -94,19 +102,33 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
 
 
   const saveFile = async (): Promise<void> => {
-    const path = editPath.trim();
-    if (!path || busy) return;
+    // exact path, never trimmed: " notes.md" and "notes.md" are different files
+    const target = editorRef.current;
+    if (!target || !target.path || busy) return;
     setBusy(true); setError(null);
-    try { await writeWorkspaceFile(projectId, path, editContent, `edit ${path}`, sessionId); await refresh(); setSelectedFile(path); setContent(editContent); }
+    try {
+      await writeWorkspaceFile(projectId, target.path, target.content, `edit ${target.path}`, sessionId);
+      await refresh();
+    }
     catch (err) { setError(err instanceof Error ? err.message : "file save failed"); }
     finally { setBusy(false); }
   };
 
   const removeFile = async (): Promise<void> => {
-    const path = editPath.trim();
-    if (!path || busy || !window.confirm(`Remove ${path}?`)) return;
+    const target = editorRef.current;
+    if (!target || !target.path || busy || !window.confirm(`Remove ${target.path}?`)) return;
     setBusy(true); setError(null);
-    try { await deleteWorkspaceFile(projectId, path, `remove ${path}`, sessionId); setEditPath(""); setEditContent(""); setSelectedFile(null); setContent(null); await refresh(); }
+    try {
+      await deleteWorkspaceFile(projectId, target.path, `remove ${target.path}`, sessionId);
+      // only clear the editor when it still shows the removed file — the
+      // reader may have opened another file while the delete was in flight
+      if (editorRef.current?.path === target.path) {
+        openSeq.current += 1;
+        setEditor(null);
+        setSelectedFile(null);
+      }
+      await refresh();
+    }
     catch (err) { setError(err instanceof Error ? err.message : "file removal failed"); }
     finally { setBusy(false); }
   };
@@ -178,11 +200,14 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
           </ul>
         </div>
         <div className="min-w-0">
-          {diff === null && content === null ? (
+          {diff === null && selectedFile === null && !editor ? (
             <EmptyState
               title="Pick a file or a commit"
-              body="A file opens read-only. A commit opens the diff against its parent."
+              body="Pick a file to edit it here, or a commit to see the diff against its parent."
             />
+          ) : null}
+          {selectedFile && !editor && diff === null ? (
+            <p className="text-sm text-muted" role="status">Loading file…</p>
           ) : null}
           {diff !== null && (
             <div>
@@ -190,10 +215,10 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
               <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-line bg-raised/60 p-2 font-mono text-[11px] text-foreground">{diff}</pre>
             </div>
           )}
-          {content !== null && selectedFile && (
+          {editor && selectedFile === editor.path && (
             <div>
-              <div className="truncate text-[11px] uppercase tracking-widest text-muted" title={selectedFile}>{selectedFile}</div>
-              <textarea aria-label={`Edit ${selectedFile}`} value={editContent} onChange={(e) => setEditContent(e.target.value)} className="mt-1 min-h-48 w-full rounded-card border border-line bg-raised/60 p-2 font-mono text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
+              <div className="truncate text-[11px] uppercase tracking-widest text-muted" title={editor.path}>{editor.path}</div>
+              <textarea aria-label={`Edit ${editor.path}`} value={editor.content} onChange={(e) => setEditor((prev) => (prev ? { ...prev, content: e.target.value } : prev))} className="mt-1 min-h-48 w-full rounded-card border border-line bg-raised/60 p-2 font-mono text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" />
               <div className="mt-2 flex gap-2">
                 <Button type="button" size="sm" variant="primary" busy={busy} onClick={() => void saveFile()}>Save file</Button>
                 <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void removeFile()}>Remove file</Button>

@@ -68,6 +68,38 @@ describe("WorkspacePanel", () => {
     expect(await screen.findByText("+# hello")).toBeDefined();
   });
 
+  it("keeps the later file when an earlier read resolves last", async () => {
+    apiMock.listWorkspaceFiles.mockResolvedValue({ ok: true, files: ["a.txt", "b.txt"] });
+    let resolveA!: (value: { ok: boolean; content: string }) => void;
+    const pendingA = new Promise<{ ok: boolean; content: string }>((resolve) => {
+      resolveA = resolve;
+    });
+    apiMock.readWorkspaceFile.mockImplementation((_projectId: string, path: string) =>
+      path === "a.txt" ? pendingA : Promise.resolve({ ok: true, content: "B content" })
+    );
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open a.txt" }));
+    // no editor (and no Save) exists while the read is pending
+    expect(screen.queryByRole("button", { name: "Save file" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open b.txt" }));
+    expect(await screen.findByRole("textbox", { name: "Edit b.txt" })).toHaveValue("B content");
+    resolveA({ ok: true, content: "A content" });
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Edit b.txt" })).toHaveValue("B content"));
+    expect(screen.queryByRole("textbox", { name: "Edit a.txt" })).toBeNull();
+  });
+
+  it("saves to the exact repository path, leading space included", async () => {
+    apiMock.listWorkspaceFiles.mockResolvedValue({ ok: true, files: [" notes.md"] });
+    render(<WorkspacePanel projectId="proj-1" />);
+    // accessible names collapse the leading space; the regexes match that form
+    fireEvent.click(await screen.findByRole("button", { name: /Open notes\.md/ }));
+    fireEvent.change(await screen.findByRole("textbox", { name: /Edit notes\.md/ }), { target: { value: "# spaced" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() =>
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", " notes.md", "# spaced", "edit  notes.md", undefined)
+    );
+  });
+
   it("commits with the session link and refreshes", async () => {
     render(<WorkspacePanel projectId="proj-1" sessionId="ses-1" />);
     fireEvent.change(screen.getByLabelText(/commit working tree/i), { target: { value: "human touch" } });
