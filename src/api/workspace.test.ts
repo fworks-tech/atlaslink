@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { workspacePathFor, workspaceRootFor } from '../workspace'
 import {
   cleanup,
@@ -214,6 +214,14 @@ test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and rest
     writeFileSync(`${repo}/untracked.txt`, 'only on disk\n', 'utf8')
     assert.equal((await del('untracked.txt', { message: 'remove untracked' })).status, 400)
     assert.equal(readFileSync(`${repo}/untracked.txt`, 'utf8'), 'only on disk\n')
+
+    // a directory prefix in HEAD is not proof a same-named file is tracked
+    assert.equal((await put('dir/f.txt', 'nested\n')).status, 201)
+    rmSync(`${repo}/dir`, { recursive: true, force: true })
+    writeFileSync(`${repo}/dir`, 'never committed\n', 'utf8')
+    assert.equal((await del('dir', { message: 'remove dir' })).status, 400)
+    assert.equal(readFileSync(`${repo}/dir`, 'utf8'), 'never committed\n')
+    rmSync(`${repo}/dir`, { force: true })
 
     // a binary blob is refused by the text read instead of lossily decoded
     writeFileSync(`${repo}/bin.dat`, Buffer.from([0x89, 0x50, 0xff, 0xfe, 0x00]))

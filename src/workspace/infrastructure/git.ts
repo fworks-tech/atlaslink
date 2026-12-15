@@ -639,7 +639,9 @@ export async function isTrackedAtHead(repo: string, path: string): Promise<boole
   safeRepoPath(path)
   try {
     const out = await git(repo, ['ls-tree', 'HEAD', '--', `./${path}`], { raw: true })
-    return out.trim().length > 0
+    // a tree entry for a prefix directory is not proof the file is tracked
+    const fields = out.trim().split('\n')[0]?.split(/\s+/) ?? []
+    return fields[1] === 'blob'
   } catch {
     return false
   }
