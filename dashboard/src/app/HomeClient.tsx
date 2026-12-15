@@ -82,7 +82,7 @@ function HomeInner() {
   const selectedNodeId = searchParams.get("node") ?? decoded?.n ?? undefined;
   const rawMode = (searchParams.get("mode") ?? (decoded?.m as string) ?? loadDiagramMode("full")) as GraphMode;
   const mode: GraphMode = (["chain", "fanout", "full"].includes(rawMode) ? rawMode : "full") as GraphMode;
-  const { projects, loading: projectsLoading, error: projectsError, addProject, ensureInbox } = useProjects();
+  const { projects, loading: projectsLoading, error: projectsError, inboxError, addProject, ensureInbox } = useProjects();
   const { sessions, loading: sessionsLoading, error: sessionsError, refresh: refreshSessions, hydrateSession, patchSessionStatus } = useSessions();
   const { events, sessionTyping = [] } = useEvents();
   const { members } = useRoomPresence(selectedSessionId);
@@ -321,8 +321,10 @@ function HomeInner() {
   }, [selectedSessionId, rawQ, searchParams, router]);
 
   const handleSelectSession = useCallback(
-    (id: string) => {
-      const projectOfSession = sessions.find((s) => s.sessionId === id)?.projectId;
+    (id: string, projectId?: string) => {
+      // the project sheet knows its project even when the session is absent
+      // from the global page; the lookup stays as the fallback for other callers
+      const projectOfSession = projectId ?? sessions.find((s) => s.sessionId === id)?.projectId;
       const params = new URLSearchParams(searchParams.toString());
       params.set("session", id);
       if (projectOfSession) params.set("project", projectOfSession);
@@ -337,6 +339,13 @@ function HomeInner() {
     },
     [router, searchParams, sessions]
   );
+
+  const handleOpenProject = useCallback((id: string) => {
+    // reopening the same project refetches its sessions: show loading (and
+    // drop the previous error) instead of the stale empty/error state
+    setProjectSessions((prev) => (prev.id === id ? { ...prev, loading: true, error: null } : prev));
+    setOpenProjectId(id);
+  }, []);
 
   const handleCloseSession = useCallback(() => {
     clearLastSession();
@@ -533,8 +542,10 @@ function HomeInner() {
             projects={projects}
             projectsLoading={projectsLoading}
             projectsError={projectsError}
+            inboxError={inboxError}
+            onRetryInbox={() => void ensureInbox()}
             onCreateProject={addProject}
-            onOpenProject={setOpenProjectId}
+            onOpenProject={handleOpenProject}
             selectedSessionId={selectedSessionId}
             onSelectSession={handleSelectSession}
           />
@@ -615,7 +626,7 @@ function HomeInner() {
                   self={session ? { id: session.userId, name: session.email } : null}
                   onApprove={() => void sendReply("approve")}
                   onReject={() => void sendReply("reject")}
-                  onReply={(target) => setReply({ sid: selectedSessionId, target })}
+                  onReply={selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (target) => setReply({ sid: selectedSessionId, target }) : undefined}
                   composerNode={
                     selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
                       <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
@@ -724,8 +735,9 @@ function HomeInner() {
           handleCloseSession();
         }}
         onSelectSession={(sessionId) => {
+          const projectId = openProjectId ?? undefined;
           setOpenProjectId(null);
-          handleSelectSession(sessionId);
+          handleSelectSession(sessionId, projectId);
         }}
       />
       <OnboardingTour onOpenChange={setTourOpen} screenKey={selectedSessionId ?? "composer"} />

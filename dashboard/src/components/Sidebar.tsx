@@ -51,6 +51,8 @@ export function Sidebar({
   projects,
   projectsLoading,
   projectsError,
+  inboxError,
+  onRetryInbox,
   onCreateProject,
   onOpenProject,
   selectedSessionId,
@@ -59,6 +61,9 @@ export function Sidebar({
   projects: Project[];
   projectsLoading: boolean;
   projectsError: string | null;
+  // inbox provisioning failures surface beside the (still visible) list
+  inboxError?: string | null;
+  onRetryInbox?: () => void;
   onCreateProject: (name: string) => Promise<Project | null>;
   onOpenProject?: (projectId: string) => void;
   selectedSessionId?: string;
@@ -177,6 +182,16 @@ export function Sidebar({
           <p role="alert" className="px-2 py-4 text-xs text-danger">{projectsError}</p>
         ) : (
           <>
+            {inboxError ? (
+              <div role="alert" className="px-2 py-2 text-xs text-danger">
+                {`Couldn't prepare the inbox (${inboxError}).`}
+                {onRetryInbox ? (
+                  <button type="button" onClick={() => onRetryInbox()} className="ml-2 underline">
+                    Retry
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {projects.map((project) => {
               const projectSessions = projectMap.get(project.id) ?? [];
               const groups = groupByDate(projectSessions);
