@@ -47,6 +47,10 @@ export function useProjects() {
   // sessions always live in a project (spec: auth-app-flow §3) — when the
   // inbox is missing, create it once so the composer can submit into it
   const ensuredInbox = useRef(false);
+  // projects added locally through addProject: a provisioning listing that
+  // started before the add must retain these, and only these — retaining
+  // every previous entry would resurrect projects deleted in the meantime
+  const localAdditions = useRef<Set<string>>(new Set());
 
   // a different account means different projects: drop the old tenant's list
   // and let the next ensureInbox() provision for the new one
@@ -57,6 +61,7 @@ export function useProjects() {
       identityRef.current = next;
       identityGeneration.current += 1;
       ensuredInbox.current = false;
+      localAdditions.current.clear();
       setProjects([]);
       setError(null);
       setInboxError(null);
@@ -77,20 +82,33 @@ export function useProjects() {
         if (generation !== identityGeneration.current) return;
         const res = await listProjects();
         if (generation !== identityGeneration.current) return;
-        // merge instead of replace: a project created after this listing
-        // (addProject) must survive the inbox landing
-        const merge = (extra?: Project) =>
+        // merge instead of replace, but retain only locally added projects:
+        // one created after this listing (addProject) must survive the inbox
+        // landing, while a project deleted before the listing completed must not
+        const merge = (extra?: Project) => {
+          // snapshot now: the updater runs at render time, possibly after
+          // the synchronous clear() below has emptied the live set
+          const retained = new Set(localAdditions.current);
           setProjects((prev) => {
             const merged = [...res.projects];
-            for (const p of prev) if (!merged.some((m) => m.id === p.id)) merged.push(p);
+            for (const p of prev) {
+              if (retained.has(p.id) && !merged.some((m) => m.id === p.id)) merged.push(p);
+            }
             if (extra && !merged.some((m) => m.id === extra.id)) merged.push(extra);
             return merged;
           });
+        };
         merge();
-        if (res.projects.some((p) => p.name === "inbox")) return;
+        if (res.projects.some((p) => p.name === "inbox")) {
+          setInboxError(null);
+          localAdditions.current.clear();
+          return;
+        }
         const created = await createProject({ name: "inbox" });
         if (generation !== identityGeneration.current) return;
         merge(created.project);
+        setInboxError(null);
+        localAdditions.current.clear();
       };
       const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
       if (locks?.request) {
@@ -111,6 +129,7 @@ export function useProjects() {
     async (name: string): Promise<Project | null> => {
       try {
         const res = await createProject({ name });
+        localAdditions.current.add(res.project.id);
         setProjects((prev) => [res.project, ...prev]);
         return res.project;
       } catch (err) {

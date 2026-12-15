@@ -162,4 +162,63 @@ describe("useProjects", () => {
     // second caller returns on the claim instead of creating another inbox
     expect(globalThis.fetch).toHaveBeenCalledTimes(3);
   });
+
+  it("does not resurrect projects the provisioning listing no longer returns", async () => {
+    const alpha = { id: "proj-alpha", name: "alpha", createdAt: new Date().toISOString() };
+    const inbox = { id: "proj-inbox", name: "inbox", createdAt: new Date().toISOString() };
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    // alpha was deleted server-side after the mount listing: the ensure
+    // listing omits it and provisioning must not bring it back from prev
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] }))
+      .mockResolvedValueOnce(json({ ok: true, projects: [] }))
+      .mockResolvedValueOnce(json({ ok: true, project: inbox })) as never;
+
+    const { result } = renderHook(() => useProjects());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.ensureInbox();
+    });
+    expect(result.current.projects).toEqual([inbox]);
+  });
+
+  it("retains a project added locally while the provisioning listing is in flight", async () => {
+    const alpha = { id: "proj-alpha", name: "alpha", createdAt: new Date().toISOString() };
+    const beta = { id: "proj-beta", name: "beta", createdAt: new Date().toISOString() };
+    const inbox = { id: "proj-inbox", name: "inbox", createdAt: new Date().toISOString() };
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    let resolveListing!: (res: Response) => void;
+    const listing = new Promise<Response>((resolve) => {
+      resolveListing = resolve;
+    });
+    // dispatch by request instead of a fragile call-order queue: the
+    // provisioning listing is the second GET and stays pending on purpose
+    let getCount = 0;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: { method?: string; body?: string }) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(init.body ?? "{}") as { name: string };
+        return json({ ok: true, project: body.name === "beta" ? beta : inbox });
+      }
+      getCount += 1;
+      return getCount === 2 ? listing : json({ ok: true, projects: [alpha] });
+    }) as never;
+
+    const { result } = renderHook(() => useProjects());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    let ensurePromise!: Promise<void>;
+    act(() => {
+      ensurePromise = result.current.ensureInbox();
+    });
+    await act(async () => {
+      await result.current.addProject("beta");
+    });
+    await act(async () => {
+      resolveListing(json({ ok: true, projects: [alpha] }));
+      await ensurePromise;
+    });
+    expect(result.current.projects).toEqual([alpha, beta, inbox]);
+  });
 });
