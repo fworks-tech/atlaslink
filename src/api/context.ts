@@ -75,10 +75,12 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
     const tenant = tenantBackendForRequest(request, deps.backend)
     if (tenant.error) return { code: 400, error: tenant.error }
     const project = await tenant.backend.getProject(projectId)
-    if (!project || !request.auth?.userId) return { code: 404, error: 'unknown project' }
+    if (!project) return { code: 404, error: 'unknown project' }
+    // optional userId: unauthenticated loopback mode has no request.auth and
+    // the ACL helpers already treat that as the legacy owner
     const allowed = write
-      ? await canWriteProject(tenant.backend, projectId, request.auth.userId)
-      : await canReadProject(tenant.backend, projectId, request.auth.userId)
+      ? await canWriteProject(tenant.backend, projectId, request.auth?.userId)
+      : await canReadProject(tenant.backend, projectId, request.auth?.userId)
     if (!allowed) return { code: 404, error: 'unknown project' }
     return { tenantId: tenant.tenantId! }
   }

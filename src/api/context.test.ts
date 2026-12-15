@@ -82,3 +82,20 @@ test('project context: tenant-scoped access, body validation, concurrent mutatio
     cleanup(dir)
   }
 })
+
+test('project context: unauthenticated loopback mode serves existing projects', async () => {
+  const dir = tmpDataDir()
+  const srv = await startServer(dir)
+  try {
+    const projectId = JSON.parse(
+      (await jsonRequest(srv.port, 'POST', '/v1/projects', { name: 'loopback' })).body
+    ).project.id
+    const res = await jsonRequest(srv.port, 'GET', `/v1/projects/${projectId}/context`)
+    assert.equal(res.status, 200)
+    assert.deepEqual(JSON.parse(res.body).context, { servers: [], memories: [], invocations: [] })
+    assert.equal((await jsonRequest(srv.port, 'POST', `/v1/projects/${projectId}/memories`, { content: 'x', source: 'human', agent: 'human', access: [] })).status, 201)
+  } finally {
+    await srv.close()
+    cleanup(dir)
+  }
+})

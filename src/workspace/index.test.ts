@@ -16,6 +16,7 @@ test('workspace module exposes only the safe surface', () => {
     'listAt',
     'logCommits',
     'readAt',
+    'resetIndexToHead',
     'resolveAllowedRepoPath',
     'withWorkspaceLock',
     'workspacePathFor',

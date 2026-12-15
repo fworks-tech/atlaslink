@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { workspacePathFor, workspaceRootFor } from '../workspace'
 import {
@@ -203,6 +204,19 @@ test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and rest
     assert.equal((await del('link.txt', { message: 'remove link' })).status, 400)
     assert.equal(existsSync(`${repo}/link.txt`), true)
     assert.equal(JSON.parse((await getFile('notes.md')).body).content, '# notes\n')
+
+    // credential-shaped paths cannot be deleted either
+    writeFileSync(`${repo}/.env`, 'SECRET=1\n', 'utf8')
+    assert.equal((await del('.env', { message: 'remove env' })).status, 400)
+    assert.equal(existsSync(`${repo}/.env`), true)
+
+    // a binary blob is refused by the text read instead of lossily decoded
+    writeFileSync(`${repo}/bin.dat`, Buffer.from([0x89, 0x50, 0xff, 0xfe, 0x00]))
+    execFileSync('git', ['-C', repo, 'add', 'bin.dat'], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
+    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'bin'], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
+    const binRes = await getFile('bin.dat')
+    assert.equal(binRes.status, 400)
+    assert.match(JSON.parse(binRes.body).error, /UTF-8/)
 
     // happy-path delete commits the removal
     assert.equal((await del('notes.md', { message: 'remove notes' })).status, 200)

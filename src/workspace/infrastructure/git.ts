@@ -146,7 +146,8 @@ function assertAllowedTarget(root: string, target: string, rawPath: string): voi
  */
 export async function isIgnoredRepoPath(repo: string, path: string): Promise<boolean> {
   try {
-    await execFileAsync('git', ['-C', repo, `--git-dir=${join(repo, '.git')}`, `--work-tree=${repo}`, 'check-ignore', '-q', '--', path], {
+    // `./` prefix keeps pathspec-magic filenames (":(glob)*") literal
+    await execFileAsync('git', ['-C', repo, `--git-dir=${join(repo, '.git')}`, `--work-tree=${repo}`, 'check-ignore', '-q', '--', `./${path}`], {
       maxBuffer: MAX_BUFFER,
       env: gitEnv(),
     })
@@ -458,7 +459,7 @@ function rollbackBatch(targets: BatchTarget[]): void {
  * so a lock found here is stale or from an out-of-contract writer.
  * Best-effort — the original batch error still propagates (#426 review).
  */
-async function resetIndexToHead(repo: string): Promise<void> {
+export async function resetIndexToHead(repo: string): Promise<void> {
   try {
     await git(repo, ['reset', '--mixed', 'HEAD'])
   } catch {
@@ -637,10 +638,23 @@ export async function applySessionWrite(
 export async function readAt(repo: string, commit: string, path: string): Promise<string | null> {
   safeRev(commit)
   const rel = safeRepoPath(path)
+  let bytes: Buffer
   try {
-    return await git(repo, ['show', `${commit}:${rel}`], { raw: true })
+    const { stdout } = await execFileAsync('git', ['-C', repo, `--git-dir=${join(repo, '.git')}`, `--work-tree=${repo}`, 'show', `${commit}:${rel}`], {
+      maxBuffer: MAX_BUFFER,
+      env: gitEnv(),
+      encoding: 'buffer',
+    })
+    bytes = stdout as Buffer
   } catch {
     return null
+  }
+  // Lossy decoding would corrupt binary content on a later save, so
+  // non-UTF-8 blobs fail here instead of reaching the text editor.
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new Error(`file is not valid UTF-8 text: ${JSON.stringify(rel)}`)
   }
 }
 

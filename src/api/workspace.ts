@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SessionBackend } from '../session/sessionBackend'
-import { applySessionWrite, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isSafeRepoPath, listAt, logCommits, readAt, withWorkspaceLock, workspacePathFor } from '../workspace'
+import { applySessionWrite, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
 import { DEFAULT_TENANT_ID } from '../session/migrations'
 import { tenantBackendForRequest } from './tenant'
 import { canReadProject, canWriteProject } from './projectAcl'
@@ -138,7 +138,9 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
       // (commitAll skips it), returning a SHA that does not contain the file
       if (await isIgnoredRepoPath(ctx.repo, request.body.path!)) return reply.code(400).send({ ok: false, error: 'path is ignored by the workspace' })
       try {
-        const sha = await applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message: request.body.message!, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+        const userId = request.auth?.userId
+        const message = userId ? `${request.body.message!}\n\nuser: ${userId}` : request.body.message!
+        const sha = await applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
         return reply.code(201).send({ ok: true, sha })
       } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace write failed' }) }
     }
@@ -173,17 +175,24 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
               throw new Error(`refusing to delete through symlink: ${JSON.stringify(request.body.path)}`)
             }
           }
+          if (isReservedRepoPath(request.body.path!) || isSecretShapedPath(request.body.path!)) {
+            throw new Error(`refusing reserved or credential path: ${JSON.stringify(request.body.path)}`)
+          }
           // Snapshot outside the repo so a failed commit can restore the file
           // without the backup ever being seen (and staged) by git add -A
           const stat = lstatSync(target, { throwIfNoEntry: false })
           const backup = join(tmpdir(), `atlaslink-delete-${randomUUID()}.bak`)
           if (stat) copyFileSync(target, backup)
+          const userId = request.auth?.userId
+          const attributed = userId ? `${message}\n\nuser: ${userId}` : message
+          let committed: string
           try {
             rmSync(target, { force: true })
-            const committed = await commitAll(ctx.repo, { message, ...(sessionId ? { sessionId } : {}) })
-            if (stat) rmSync(backup, { force: true })
-            return committed
+            committed = await commitAll(ctx.repo, { message: attributed, ...(sessionId ? { sessionId } : {}) })
           } catch (err) {
+            // restoring content alone leaves the staged deletion in the
+            // index; drop the transaction's index state back to HEAD first
+            await resetIndexToHead(ctx.repo)
             if (stat) {
               copyFileSync(backup, target)
               chmodSync(target, stat.mode)
@@ -191,6 +200,9 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
             }
             throw err
           }
+          // post-commit cleanup is best effort: the deletion is history
+          try { if (stat) rmSync(backup, { force: true }) } catch { /* orphaned tmp backup */ }
+          return committed
         })
         return reply.send({ ok: true, sha })
       } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace delete failed' }) }
