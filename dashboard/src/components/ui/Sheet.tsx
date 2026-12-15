@@ -5,7 +5,6 @@ import { useEffect, useRef } from "react";
 import { cn } from "./cn";
 
 /**
- * Right-hand drawer for secondary surfaces (inspector, agents, settings).
  * Rendered inline (no portal) so tests can query it; Tab is contained while
  * aria-modal declares the background unavailable.
  */
@@ -39,6 +38,14 @@ export function Sheet({
     if (!open) return;
     lastFocus.current = document.activeElement;
     panelRef.current?.focus();
+    // lock the document scroll so wheel/touch over the backdrop cannot chain
+    // into the room behind the sheet; the panel body keeps its own scroll
+    const root = document.documentElement;
+    const body = document.body;
+    const prevRootOverflow = root.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    root.style.overflow = "hidden";
+    body.style.overflow = "hidden";
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -75,6 +82,8 @@ export function Sheet({
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
+      root.style.overflow = prevRootOverflow;
+      body.style.overflow = prevBodyOverflow;
       const previous = lastFocus.current;
       if (previous instanceof HTMLElement) previous.focus();
     };

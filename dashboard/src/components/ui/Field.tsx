@@ -13,7 +13,6 @@ interface BaseProps {
   label: string;
   hint?: ReactNode;
   error?: string | null;
-  /** Renders the label for screen readers only (dense rows, toolbars). */
   hideLabel?: boolean;
   className?: string;
 }

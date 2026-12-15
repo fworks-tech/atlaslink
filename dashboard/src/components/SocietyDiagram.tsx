@@ -332,7 +332,7 @@ function Dropzone({
     <div
       data-testid="flow-dropzone"
       onPointerDown={onUserGesture}
-      onWheel={onUserGesture}
+      onWheelCapture={onUserGesture}
       onDragOver={(e) => {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";

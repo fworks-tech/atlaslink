@@ -52,7 +52,6 @@ export const palette: Record<ThemeName, Palette> = {
   },
 };
 
-/** Tones a component may ask for. `neutral` is the quiet default. */
 export const tones = ["neutral", "accent", "gold", "ok", "warn", "danger"] as const;
 export type Tone = (typeof tones)[number];
 
@@ -68,7 +67,6 @@ export const toneClasses: Record<Tone, { fill: string; border: string; text: str
 
 export const radii = { sm: 8, md: 12, lg: 16, xl: 20, full: 999 } as const;
 
-/** 4-based spacing scale, the same steps Tailwind emits. */
 export const space = [4, 8, 12, 16, 24, 32, 48] as const;
 
 export const motion = { fast: "150ms", base: "200ms", ease: "cubic-bezier(0.2, 0.8, 0.2, 1)" } as const;
@@ -89,7 +87,6 @@ export const chartPalette = [
   "#fdba74",
 ] as const;
 
-/** Minimum touch target on phones — controls never render smaller. */
 export const TOUCH_TARGET_PX = 44;
 
 /** localStorage keys the UI owns. One place, so a rename is greppable. */

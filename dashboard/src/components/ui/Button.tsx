@@ -22,7 +22,6 @@ const SIZES: Record<ButtonSize, string> = {
 export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className"> {
   variant?: ButtonVariant;
   size?: ButtonSize;
-  /** Keeps the label and disables the control while an action is in flight. */
   busy?: boolean;
   leading?: ReactNode;
   trailing?: ReactNode;

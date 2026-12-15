@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { toneClasses, type Tone } from "@/design/tokens";
 import { cn } from "./cn";
 
-/** Micro eyebrow + title + description, with a slot for the section's actions. */
 export function SectionHeader({
   eyebrow,
   title,

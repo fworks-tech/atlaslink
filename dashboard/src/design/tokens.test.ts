@@ -7,7 +7,6 @@ const root = join(__dirname, "..", "..");
 const css = readFileSync(join(root, "src/app/globals.css"), "utf8");
 const mantine = readFileSync(join(root, "mantine-theme.mjs"), "utf8");
 
-/** Reads `--name: value;` declarations out of one CSS block. */
 function declarations(block: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [, name, value] of block.matchAll(/--([a-z-]+):\s*([^;]+);/g)) {

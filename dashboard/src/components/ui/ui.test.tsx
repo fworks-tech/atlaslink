@@ -114,7 +114,6 @@ describe("Sheet", () => {
       </Sheet>,
     );
     const dialog = screen.getByRole("dialog", { name: "Inspector" });
-    // the backdrop is presentation-only, not a keyboard stop before the dialog
     expect(screen.queryByRole("button", { name: "Close panel" })).toBeNull();
     const buttons = screen.getAllByRole("button");
     const first = buttons[0];
@@ -132,6 +131,19 @@ describe("Sheet", () => {
     dialog.focus();
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
+  });
+
+  it("locks document scroll while open and restores it on unmount", () => {
+    const { unmount } = render(
+      <Sheet open onClose={vi.fn()} title="Inspector">
+        <p>body</p>
+      </Sheet>,
+    );
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("hidden");
+    unmount();
+    expect(document.documentElement.style.overflow).toBe("");
+    expect(document.body.style.overflow).toBe("");
   });
 
   it("keeps focus and uses the latest onClose when its identity changes", () => {

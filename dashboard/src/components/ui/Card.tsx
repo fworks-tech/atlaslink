@@ -4,9 +4,7 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { cn } from "./cn";
 
 export interface CardProps extends Omit<HTMLAttributes<HTMLDivElement>, "className"> {
-  /** `raised` for controls and rows, `surface` for panels (the default). */
   tone?: "surface" | "raised";
-  /** Adds hover lift + pointer affordance for cards that navigate. */
   interactive?: boolean;
   padded?: boolean;
   className?: string;

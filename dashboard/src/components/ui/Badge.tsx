@@ -6,9 +6,7 @@ import { cn } from "./cn";
 
 export interface BadgeProps {
   tone?: Tone;
-  /** Uppercase micro label — the default for statuses. */
   uppercase?: boolean;
-  /** Leading status dot; use when the badge reflects a live state. */
   dot?: boolean;
   title?: string;
   className?: string;
