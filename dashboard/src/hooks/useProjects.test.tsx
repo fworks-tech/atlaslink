@@ -108,8 +108,8 @@ describe("useProjects", () => {
       new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     globalThis.fetch = vi
       .fn()
-      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] })) // mount listing
-      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] })) // ensure listing
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] }))
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] }))
       .mockResolvedValueOnce(json({ ok: true, project: inbox })) as never;
 
     const { result } = renderHook(() => useProjects());
@@ -121,14 +121,35 @@ describe("useProjects", () => {
     expect(result.current.projects).toEqual([alpha, inbox]);
   });
 
+  it("keeps the loaded projects when inbox provisioning fails", async () => {
+    const alpha = { id: "proj-alpha", name: "alpha", createdAt: new Date().toISOString() };
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] }))
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] }))
+      .mockResolvedValueOnce(json({ ok: false, error: "boom" }, 500)) as never;
+
+    const { result } = renderHook(() => useProjects());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.ensureInbox();
+    });
+    expect(result.current.projects).toEqual([alpha]);
+    expect(result.current.error).toBeNull();
+    expect(result.current.inboxError).not.toBeNull();
+  });
+
   it("provisions the inbox once for concurrent callers", async () => {
     const inbox = { id: "proj-inbox", name: "inbox", createdAt: new Date().toISOString() };
     const json = (body: unknown) =>
       new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     globalThis.fetch = vi
       .fn()
-      .mockResolvedValueOnce(json({ ok: true, projects: [] })) // mount listing
-      .mockResolvedValueOnce(json({ ok: true, projects: [] })) // ensure listing
+      .mockResolvedValueOnce(json({ ok: true, projects: [] }))
+      .mockResolvedValueOnce(json({ ok: true, projects: [] }))
       .mockResolvedValueOnce(json({ ok: true, project: inbox })) as never;
 
     const { result } = renderHook(() => useProjects());

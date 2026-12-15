@@ -143,6 +143,22 @@ describe("SessionComposer project requirement", () => {
     expect(screen.getByRole("button", { name: /ask atlas/i })).toBeDisabled();
   });
 
+  it("re-asking from a project sheet resets a manual pick back to that project", () => {
+    const projects = [
+      { id: "proj-a", name: "alpha", createdAt: new Date().toISOString() },
+      { id: "proj-b", name: "beta", createdAt: new Date().toISOString() },
+    ];
+    const { rerender } = render(
+      <SessionComposer projects={projects} defaultProjectId="proj-a" defaultProjectRequest={0} onCreateSession={vi.fn()} />,
+    );
+    const select = screen.getByLabelText("project") as HTMLSelectElement;
+    expect(select.value).toBe("proj-a");
+    fireEvent.change(select, { target: { value: "proj-b" } });
+    expect(select.value).toBe("proj-b");
+    rerender(<SessionComposer projects={projects} defaultProjectId="proj-a" defaultProjectRequest={1} onCreateSession={vi.fn()} />);
+    expect(select.value).toBe("proj-a");
+  });
+
   it("submits the selected projectId", async () => {
     const projects = [{ id: "proj-9", name: "gamma", createdAt: new Date().toISOString() }];
     render(<SessionComposer projects={projects} onCreateSession={vi.fn()} />);

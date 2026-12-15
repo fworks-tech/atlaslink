@@ -9,6 +9,9 @@ export function useProjects() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // provisioning failures stay apart from listing errors so a failed inbox
+  // creation never blanks a project list that already loaded fine
+  const [inboxError, setInboxError] = useState<string | null>(null);
   // bumped on sign-in/out so a listing started for the previous tenant cannot
   // land in the new tenant's sidebar
   const identityGeneration = useRef(0);
@@ -56,6 +59,7 @@ export function useProjects() {
       ensuredInbox.current = false;
       setProjects([]);
       setError(null);
+      setInboxError(null);
     };
     const unsubscribe = subscribeAuth(sync);
     sync();
@@ -73,11 +77,20 @@ export function useProjects() {
         if (generation !== identityGeneration.current) return;
         const res = await listProjects();
         if (generation !== identityGeneration.current) return;
-        setProjects(res.projects);
+        // merge instead of replace: a project created after this listing
+        // (addProject) must survive the inbox landing
+        const merge = (extra?: Project) =>
+          setProjects((prev) => {
+            const merged = [...res.projects];
+            for (const p of prev) if (!merged.some((m) => m.id === p.id)) merged.push(p);
+            if (extra && !merged.some((m) => m.id === extra.id)) merged.push(extra);
+            return merged;
+          });
+        merge();
         if (res.projects.some((p) => p.name === "inbox")) return;
         const created = await createProject({ name: "inbox" });
         if (generation !== identityGeneration.current) return;
-        setProjects([...res.projects, created.project]);
+        merge(created.project);
       };
       const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
       if (locks?.request) {
@@ -90,7 +103,7 @@ export function useProjects() {
       // a stale failure must not release the successor identity's claim
       if (generation !== identityGeneration.current) return;
       ensuredInbox.current = false;
-      setError(err instanceof Error ? err.message : "failed to prepare inbox");
+      setInboxError(err instanceof Error ? err.message : "failed to prepare inbox");
     }
   }, []);
 
@@ -114,5 +127,5 @@ export function useProjects() {
     [],
   );
 
-  return { projects, loading, error, refresh, addProject, ensureInbox };
+  return { projects, loading, error, inboxError, refresh, addProject, ensureInbox };
 }
