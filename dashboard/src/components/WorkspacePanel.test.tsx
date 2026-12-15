@@ -77,6 +77,24 @@ describe("WorkspacePanel", () => {
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit notes.md" })).toBeNull());
   });
 
+  it("reloads the selected file when Save invalidates its pending read", async () => {
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# hello\n");
+    let resolveWrite: ((v: unknown) => void) | undefined;
+    let resolveStaleRead: ((v: unknown) => void) | undefined;
+    apiMock.writeWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveWrite = r; }));
+    apiMock.readWorkspaceFile
+      .mockImplementationOnce(() => new Promise((r) => { resolveStaleRead = r; }))
+      .mockResolvedValue({ ok: true, content: "# saved\n" });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    // reopen while Save is pending; this read settles after the generation bump
+    fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
+    resolveWrite?.({ ok: true, sha: "d".repeat(40) });
+    resolveStaleRead?.({ ok: true, content: "# hello\n" });
+    expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# saved\n");
+  });
+
   it("saves an edited file with attribution", async () => {
     render(<WorkspacePanel projectId="proj-1" sessionId="ses-1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));

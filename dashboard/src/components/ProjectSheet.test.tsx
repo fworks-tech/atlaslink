@@ -92,7 +92,7 @@ describe("ProjectSheet", () => {
     const panel = screen.getByTestId("workspace-panel");
     fireEvent.click(screen.getByRole("tab", { name: "sessions" }));
     expect(screen.getByTestId("workspace-panel")).toBe(panel);
-    expect(panel.closest("[hidden]")).toBeDefined();
+    expect(panel.closest("[hidden]")).not.toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "workspace" }));
     expect(screen.getByTestId("workspace-panel")).toBe(panel);
   });

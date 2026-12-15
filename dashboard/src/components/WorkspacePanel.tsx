@@ -84,8 +84,12 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     try {
       const res = await readWorkspaceFile(projectId, path);
       // a slower earlier read must not land on the file selected after it,
-      // nor restore a snapshot taken before a mutation of the same file
-      if (stale()) return;
+      // nor restore a snapshot taken before a mutation of the same file;
+      // if this file is still the selection, reload it at the new generation
+      if (stale()) {
+        if (seq === openSeq.current && selectedRef.current === path) void openFile(path);
+        return;
+      }
       setEditor({ path, content: res.content });
     } catch (err) {
       if (stale()) return;
