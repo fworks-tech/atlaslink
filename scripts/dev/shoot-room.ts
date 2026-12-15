@@ -50,6 +50,7 @@ async function openRoom(browser: Browser, auth: AuthSession, viewport: { width: 
       window.localStorage.setItem('atlaslink:auth:jwt', JSON.stringify(session))
       window.sessionStorage.setItem('atlaslink:lastEventId', String(lastEventId))
       window.localStorage.setItem('atlaslink:ui:theme', JSON.stringify('dark'))
+      window.localStorage.setItem('atlaslink:ui:tour', 'done')
     },
     [auth, 0] as const,
   )

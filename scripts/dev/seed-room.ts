@@ -3,6 +3,10 @@
  * writes one session through the same store and bridge the runtime uses, so
  * the dashboard reads it over the real API (no mocking in the browser).
  *
+ * Offline only: stop the daemon before seeding and restart it afterwards —
+ * a second event-log writer would share the daemon's files but not its
+ * event-ID cursor, duplicating IDs the replay filter then drops.
+ *
  * Run from the repo root: npx tsx scripts/dev/seed-room.ts <userId>
  */
 import { resolve } from 'node:path'
@@ -20,8 +24,24 @@ const USER_ID = process.argv[2] ?? 'demo-user'
 const T0 = Date.parse('2026-12-13T20:00:00Z')
 const at = (seconds: number): string => new Date(T0 + seconds * 1000).toISOString()
 
+async function assertDaemonOffline(): Promise<void> {
+  const host = process.env.ATLASLINK_HOST ?? '127.0.0.1'
+  const port = process.env.ATLASLINK_PORT ?? '3000'
+  try {
+    await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.timeout(1000) })
+  } catch {
+    return // nothing answering on the daemon port — safe to seed offline
+  }
+  console.error(`daemon answering at ${host}:${port} — stop it, seed, then restart it`)
+  process.exit(1)
+}
+
 async function main(): Promise<void> {
   loadEnvFile(resolve(process.cwd(), '.env'))
+  await assertDaemonOffline()
+  // fixture ends non-terminal (awaiting_input): sync persistence stores it
+  // before exit instead of buffering until a terminal event that never comes
+  process.env.ATLASLINK_DURABILITY = 'sync'
   const dataDir = resolve(process.cwd(), process.env.ATLASLINK_DATA_DIR ?? 'data')
   const backend = await createSessionBackend()
   const log = await EventLogStore.open(dataDir)
@@ -132,6 +152,7 @@ async function main(): Promise<void> {
 
   const seeded = await backend.get(SESSION_ID)
   console.log(JSON.stringify({ sessionId: SESSION_ID, version: seeded?.version, status: seeded?.status, interaction: seeded?.interaction.length }))
+  console.log('done — restart the daemon to pick up the seeded session')
 }
 
 main().catch((err: unknown) => {

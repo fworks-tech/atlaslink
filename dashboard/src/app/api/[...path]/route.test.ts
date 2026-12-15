@@ -206,6 +206,20 @@ describe("dashboard BFF proxy", () => {
     expect(res.status).toBe(200);
   });
 
+  it("drops a copied JSON content type when a bodyless POST declares one", async () => {
+    const fetchMock = stubDaemonFetch(() => Response.json({ ok: true, ticket: "t" }));
+
+    const res = await POST(
+      request("http://localhost:3000/api/auth/stream-ticket", { method: "POST", headers: { "content-type": "application/json" } }),
+      ctx("auth", "stream-ticket"),
+    );
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).get("content-type")).toBeNull();
+    expect(res.status).toBe(200);
+  });
+
   it("still forwards a JSON body when the browser sent one", async () => {
     const fetchMock = stubDaemonFetch(() => Response.json({ ok: true }));
 
