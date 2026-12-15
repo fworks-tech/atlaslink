@@ -435,14 +435,15 @@ export function updateProfile(displayName: string): Promise<ProfileResponse> {
   });
 }
 
-export interface ProjectMemory { id: string; content: string; source: string; agent: string; access: string[]; createdAt: string; updatedAt: string }
-export interface McpTool { name: string; enabled: boolean; description?: string }
-export interface McpServer { id: string; name: string; endpoint: string; enabled: boolean; tools: McpTool[]; createdAt: string; updatedAt: string }
-export interface McpInvocation { id: string; serverId: string; tool: string; agent: string; status: string; at: string }
+export type MemoryKind = "human" | "agent" | "decision" | "session";
+export interface ProjectMemory { id: string; content: string; source: string; agent: string; kind: MemoryKind; access: string[]; useCount: number; lastUsedAt?: string; lastSessionId?: string; createdAt: string; updatedAt: string }
+export interface McpTool { name: string; enabled: boolean; description?: string; agents?: string[] }
+export interface McpServer { id: string; name: string; endpoint: string; secretEnv?: string; agents?: string[]; enabled: boolean; tools: McpTool[]; createdAt: string; updatedAt: string }
+export interface McpInvocation { id: string; serverId: string; tool: string; agent: string; sessionId?: string; userId?: string; status: string; durationMs?: number; error?: string; at: string }
 export interface ProjectContext { servers: McpServer[]; memories: ProjectMemory[]; invocations: McpInvocation[] }
 export const getProjectContext = (projectId: string) => fetchJSON<{ ok: boolean; context: ProjectContext }>(`/projects/${encodeURIComponent(projectId)}/context`);
-export const createProjectMemory = (projectId: string, body: Omit<ProjectMemory, "id" | "createdAt" | "updatedAt">) => fetchJSON<{ ok: boolean; memory: ProjectMemory }>(`/projects/${encodeURIComponent(projectId)}/memories`, { method: "POST", body: JSON.stringify(body) });
-export const updateProjectMemory = (projectId: string, memoryId: string, body: Partial<Pick<ProjectMemory, "content" | "source" | "agent" | "access">>) => fetchJSON<{ ok: boolean; memory: ProjectMemory }>(`/projects/${encodeURIComponent(projectId)}/memories/${memoryId}`, { method: "PATCH", body: JSON.stringify(body) });
+export const createProjectMemory = (projectId: string, body: Omit<ProjectMemory, "id" | "createdAt" | "updatedAt" | "useCount" | "lastUsedAt" | "lastSessionId">) => fetchJSON<{ ok: boolean; memory: ProjectMemory }>(`/projects/${encodeURIComponent(projectId)}/memories`, { method: "POST", body: JSON.stringify(body) });
+export const updateProjectMemory = (projectId: string, memoryId: string, body: Partial<Pick<ProjectMemory, "content" | "source" | "agent" | "kind" | "access">>) => fetchJSON<{ ok: boolean; memory: ProjectMemory }>(`/projects/${encodeURIComponent(projectId)}/memories/${memoryId}`, { method: "PATCH", body: JSON.stringify(body) });
 export const deleteProjectMemory = (projectId: string, memoryId: string) => fetchJSON<{ ok: boolean }>(`/projects/${encodeURIComponent(projectId)}/memories/${memoryId}`, { method: "DELETE" });
-export const createMcpServer = (projectId: string, body: { name: string; endpoint: string; tools?: McpTool[] }) => fetchJSON<{ ok: boolean; server: McpServer }>(`/projects/${encodeURIComponent(projectId)}/mcp-servers`, { method: "POST", body: JSON.stringify(body) });
-export const updateMcpServer = (projectId: string, serverId: string, body: { enabled?: boolean; tools?: McpTool[] }) => fetchJSON<{ ok: boolean; server: McpServer }>(`/projects/${encodeURIComponent(projectId)}/mcp-servers/${serverId}`, { method: "PATCH", body: JSON.stringify(body) });
+export const createMcpServer = (projectId: string, body: { name: string; endpoint: string; secretEnv?: string; agents?: string[]; tools?: McpTool[] }) => fetchJSON<{ ok: boolean; server: McpServer }>(`/projects/${encodeURIComponent(projectId)}/mcp-servers`, { method: "POST", body: JSON.stringify(body) });
+export const updateMcpServer = (projectId: string, serverId: string, body: { enabled?: boolean; tools?: McpTool[]; agents?: string[]; secretEnv?: string }) => fetchJSON<{ ok: boolean; server: McpServer }>(`/projects/${encodeURIComponent(projectId)}/mcp-servers/${serverId}`, { method: "PATCH", body: JSON.stringify(body) });
