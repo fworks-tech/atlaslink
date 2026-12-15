@@ -635,6 +635,16 @@ export async function applySessionWrite(
  * infra faults throw there instead of surfacing here)
  * @throws {Error} when `commit` or `path` fail validation before git runs
  */
+export async function isTrackedAtHead(repo: string, path: string): Promise<boolean> {
+  safeRepoPath(path)
+  try {
+    const out = await git(repo, ['ls-tree', 'HEAD', '--', `./${path}`], { raw: true })
+    return out.trim().length > 0
+  } catch {
+    return false
+  }
+}
+
 export async function readAt(repo: string, commit: string, path: string): Promise<string | null> {
   safeRev(commit)
   const rel = safeRepoPath(path)

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SessionBackend } from '../session/sessionBackend'
-import { applySessionWrite, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
+import { applySessionWrite, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, isTrackedAtHead, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
 import { DEFAULT_TENANT_ID } from '../session/migrations'
 import { tenantBackendForRequest } from './tenant'
 import { canReadProject, canWriteProject } from './projectAcl'
@@ -134,13 +134,17 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
       if (!ctx) return reply
       if (!(await canWriteProject(ctx.backend, request.params.projectId, request.auth?.userId))) return reply.code(403).send({ ok: false, error: 'viewer cannot edit workspace' })
       if (!isSafeRepoPath(request.body.path ?? '')) return reply.code(400).send({ ok: false, error: 'unsafe file path' })
-      // an ignored untracked target would write to disk but never commit
-      // (commitAll skips it), returning a SHA that does not contain the file
-      if (await isIgnoredRepoPath(ctx.repo, request.body.path!)) return reply.code(400).send({ ok: false, error: 'path is ignored by the workspace' })
       try {
         const userId = request.auth?.userId
         const message = userId ? `${request.body.message!}\n\nuser: ${userId}` : request.body.message!
-        const sha = await applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+        // The ignore check must hold at write time: a concurrent DELETE
+        // could untrack the file between the check and the write, leaving
+        // a recreated ignored-untracked file that commitAll silently skips
+        // while returning the deletion's SHA. The lock is reentrant.
+        const sha = await withWorkspaceLock(ctx.repo, async () => {
+          if (await isIgnoredRepoPath(ctx.repo, request.body.path!)) throw new Error('path is ignored by the workspace')
+          return applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+        })
         return reply.code(201).send({ ok: true, sha })
       } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace write failed' }) }
     }
@@ -181,6 +185,12 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
           // Snapshot outside the repo so a failed commit can restore the file
           // without the backup ever being seen (and staged) by git add -A
           const stat = lstatSync(target, { throwIfNoEntry: false })
+          // A file that exists only in the working tree has no recoverable
+          // history: deleting it would return success while git silently
+          // discards content no commit can restore. Refuse instead.
+          if (stat && !(await isTrackedAtHead(ctx.repo, request.body.path!))) {
+            throw new Error(`refusing to delete a file that is not committed: ${JSON.stringify(request.body.path)}`)
+          }
           const backup = join(tmpdir(), `atlaslink-delete-${randomUUID()}.bak`)
           if (stat) copyFileSync(target, backup)
           const userId = request.auth?.userId

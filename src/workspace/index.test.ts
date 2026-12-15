@@ -13,6 +13,7 @@ test('workspace module exposes only the safe surface', () => {
     'isReservedRepoPath',
     'isSafeRepoPath',
     'isSecretShapedPath',
+    'isTrackedAtHead',
     'listAt',
     'logCommits',
     'readAt',

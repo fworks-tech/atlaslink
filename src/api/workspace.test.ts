@@ -210,6 +210,11 @@ test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and rest
     assert.equal((await del('.env', { message: 'remove env' })).status, 400)
     assert.equal(existsSync(`${repo}/.env`), true)
 
+    // a never-committed file cannot be deleted: git could not recover it
+    writeFileSync(`${repo}/untracked.txt`, 'only on disk\n', 'utf8')
+    assert.equal((await del('untracked.txt', { message: 'remove untracked' })).status, 400)
+    assert.equal(readFileSync(`${repo}/untracked.txt`, 'utf8'), 'only on disk\n')
+
     // a binary blob is refused by the text read instead of lossily decoded
     writeFileSync(`${repo}/bin.dat`, Buffer.from([0x89, 0x50, 0xff, 0xfe, 0x00]))
     execFileSync('git', ['-C', repo, 'add', 'bin.dat'], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
