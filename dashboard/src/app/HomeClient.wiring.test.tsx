@@ -366,6 +366,14 @@ describe("HomeClient room wiring", () => {
     await vi.waitFor(() => expect(cancelMock).toHaveBeenCalledWith("ses-1"));
   });
 
+  it("keeps the live-chat composer reachable beside steer on a running session", () => {
+    seedRoom("session=ses-1");
+    render(<HomeClient />);
+    expect(screen.getByLabelText("Redirect this session")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Interrupt" })).toBeDefined();
+    expect(screen.getByLabelText("Room chat message")).toBeDefined();
+  });
+
   it("shows one contextual composer per session state", () => {
     seedRoom("session=ses-9");
     const { unmount } = render(<HomeClient />);
@@ -570,7 +578,7 @@ describe("HomeClient room wiring", () => {
     render(<HomeClient />);
     await vi.waitFor(() => expect(screen.getByText(/That room is no longer available/)).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
-    expect(routerPush).toHaveBeenCalledWith("/");
+    expect(routerPush).toHaveBeenCalledWith("/atlas");
   });
 
   it("dismiss hides the sessions error banner until reload", async () => {
@@ -737,6 +745,16 @@ describe("HomeClient sidebar drawer", () => {
     expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("open");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("closed");
+  });
+
+  it("does not close the sidebar when Escape closes an open sheet", () => {
+    seedRoom("session=ses-1");
+    render(<HomeClient />);
+    expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("open");
+    openDiagram();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("diagram")).toBeNull();
+    expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("open");
   });
 
   it("closes on backdrop tap on phones", () => {
@@ -985,7 +1003,7 @@ describe("HomeClient ui prefs", () => {
     render(<HomeClient />);
     fireEvent.click(screen.getByRole("button", { name: /new session/i }));
     expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBeNull();
-    expect(routerPush).toHaveBeenCalledWith("/");
+    expect(routerPush).toHaveBeenCalledWith("/atlas");
   });
 
   it("defaults the diagram mode from the stored preference", () => {
@@ -1025,6 +1043,6 @@ describe("HomeClient ui prefs", () => {
     await vi.waitFor(() => expect(screen.getByText(/That room is no longer available/)).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
     expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBeNull();
-    expect(routerPush).toHaveBeenCalledWith("/");
+    expect(routerPush).toHaveBeenCalledWith("/atlas");
   });
 });

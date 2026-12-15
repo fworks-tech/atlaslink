@@ -225,7 +225,7 @@ export function RoomView({
   assignReceipts?: (turns: Array<{ content: string; at?: string }>) => Map<number, ReceiptState>;
   self?: { id: string; name: string } | null;
   composer?: RoomComposer;
-  /** full composer override (e.g. the mention-aware ChatComposer) */
+  /** extra composer under the contextual one (e.g. the mention-aware ChatComposer) */
   composerNode?: ReactNode;
   onApprove?: () => void;
   onReject?: () => void;
@@ -409,10 +409,10 @@ export function RoomView({
             </div>
           ) : null}
 
-          {composerNode ? (
-            <div className="border-t border-line px-3 py-2">{composerNode}</div>
-          ) : composer ? (
+          {composer || composerNode ? (
             <div className="border-t border-line px-3 py-2">
+              {composer ? (
+                <>
               {composer.mode === "followup" ? (
                 <p className="mb-2 text-xs text-muted">
                   This session has ended{session ? ` (${session.status})` : ""}. Ask about it and the same member answers in a
@@ -500,6 +500,9 @@ export function RoomView({
                   {composer.resumeError}
                 </div>
               ) : null}
+                </>
+              ) : null}
+              {composerNode ? <div className="mt-2">{composerNode}</div> : null}
             </div>
           ) : null}
         </section>

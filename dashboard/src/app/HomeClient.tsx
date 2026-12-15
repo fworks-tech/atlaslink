@@ -118,14 +118,15 @@ function HomeInner() {
   useEffect(() => {
     if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSidebarOpen(false);
-        toggleRef.current?.focus();
-      }
+      if (e.key !== "Escape") return;
+      // an open sheet owns Escape — stopPropagation cannot recall this listener
+      if (sheet || openProjectId) return;
+      setSidebarOpen(false);
+      toggleRef.current?.focus();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [sidebarOpen]);
+  }, [sidebarOpen, sheet, openProjectId]);
   const closeSidebar = useCallback(() => {
     setSidebarOpen(false);
     toggleRef.current?.focus();
@@ -325,7 +326,7 @@ function HomeInner() {
     params.delete("node");
     params.delete("q");
     const qs = params.toString();
-    router.push(qs ? `?${qs}` : "/");
+    router.push(qs ? `/atlas?${qs}` : "/atlas");
     setInspectorNode(null);
   }, [router, searchParams]);
 
@@ -592,7 +593,7 @@ function HomeInner() {
                   onApprove={() => void sendReply("approve")}
                   onReject={() => void sendReply("reject")}
                   composerNode={
-                    selectedSession && composerMode === "chat" && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
+                    selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
                       <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
                     ) : undefined
                   }
