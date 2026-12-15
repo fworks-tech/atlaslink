@@ -6,6 +6,7 @@ test('workspace module exposes only the safe surface', () => {
   assert.deepEqual(Object.keys(workspace).sort(), [
     'applySessionWrite',
     'assertNoMetadataLinks',
+    'blobShaAt',
     'commitAll',
     'diff',
     'ensureWorkspace',

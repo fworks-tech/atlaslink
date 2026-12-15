@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SessionBackend } from '../session/sessionBackend'
-import { applySessionWrite, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, isTrackedAtHead, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
+import { applySessionWrite, blobShaAt, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, isTrackedAtHead, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
 import { DEFAULT_TENANT_ID } from '../session/migrations'
 import { tenantBackendForRequest } from './tenant'
 import { canReadProject, canWriteProject } from './projectAcl'
@@ -88,7 +88,8 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
         const content = await readAt(ctx.repo, request.query.commit ?? 'HEAD', request.query.path)
         if (content === null) return reply.code(404).send({ ok: false, error: 'unknown file' })
         if (content.length > MAX_FILE_BYTES) return reply.code(413).send({ ok: false, error: 'file too large for inline view' })
-        return reply.send({ ok: true, content })
+        const sha = await blobShaAt(ctx.repo, request.query.commit ?? 'HEAD', request.query.path)
+        return reply.send({ ok: true, content, sha })
       } catch (err) {
         return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace read failed' })
       }
@@ -126,9 +127,9 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
     }
   )
 
-  app.put<{ Params: { projectId: string }; Body: { path?: string; content?: string; message?: string; sessionId?: string } }>(
+  app.put<{ Params: { projectId: string }; Body: { path?: string; content?: string; message?: string; sessionId?: string; baseSha?: string } }>(
     '/projects/:projectId/workspace/file',
-    { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'content', 'message'], properties: { path: { type: 'string', minLength: 1, maxLength: 500 }, content: { type: 'string', maxLength: MAX_FILE_BYTES }, message: { type: 'string', minLength: 1, maxLength: 2000 }, sessionId: { type: 'string', minLength: 1, maxLength: 200 } } } } },
+    { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'content', 'message'], properties: { path: { type: 'string', minLength: 1, maxLength: 500 }, content: { type: 'string', maxLength: MAX_FILE_BYTES }, message: { type: 'string', minLength: 1, maxLength: 2000 }, sessionId: { type: 'string', minLength: 1, maxLength: 200 }, baseSha: { type: 'string', maxLength: 64 } } } } },
     async (request, reply) => {
       const ctx = await readableRepo(request, reply)
       if (!ctx) return reply
@@ -143,16 +144,21 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
         // while returning the deletion's SHA. The lock is reentrant.
         const sha = await withWorkspaceLock(ctx.repo, async () => {
           if (await isIgnoredRepoPath(ctx.repo, request.body.path!)) throw new Error('path is ignored by the workspace')
+          if (request.body.baseSha !== undefined) {
+            const current = await blobShaAt(ctx.repo, 'HEAD', request.body.path!)
+            const expected = request.body.baseSha === '' ? null : request.body.baseSha
+            if (current !== expected) throw Object.assign(new Error('file changed since it was read; reload before saving'), { statusCode: 409 })
+          }
           return applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
         })
         return reply.code(201).send({ ok: true, sha })
-      } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace write failed' }) }
+      } catch (err) { return reply.code((err as { statusCode?: number }).statusCode ?? 400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace write failed' }) }
     }
   )
 
-  app.delete<{ Params: { projectId: string }; Body: { path?: string; message?: string; sessionId?: string } }>(
+  app.delete<{ Params: { projectId: string }; Body: { path?: string; message?: string; sessionId?: string; baseSha?: string } }>(
     '/projects/:projectId/workspace/file',
-    { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'message'], properties: { path: { type: 'string', minLength: 1, maxLength: 500 }, message: { type: 'string', minLength: 1, maxLength: 2000 }, sessionId: { type: 'string', minLength: 1, maxLength: 200 } } } } },
+    { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'message'], properties: { path: { type: 'string', minLength: 1, maxLength: 500 }, message: { type: 'string', minLength: 1, maxLength: 2000 }, sessionId: { type: 'string', minLength: 1, maxLength: 200 }, baseSha: { type: 'string', maxLength: 64 } } } } },
     async (request, reply) => {
       const ctx = await readableRepo(request, reply)
       if (!ctx) return reply
@@ -191,6 +197,11 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
           if (stat && !(await isTrackedAtHead(ctx.repo, request.body.path!))) {
             throw new Error(`refusing to delete a file that is not committed: ${JSON.stringify(request.body.path)}`)
           }
+          if (request.body.baseSha !== undefined) {
+            const current = await blobShaAt(ctx.repo, 'HEAD', request.body.path!)
+            const expected = request.body.baseSha === '' ? null : request.body.baseSha
+            if (current !== expected) throw Object.assign(new Error('file changed since it was read; reload before deleting'), { statusCode: 409 })
+          }
           const backup = join(tmpdir(), `atlaslink-delete-${randomUUID()}.bak`)
           if (stat) copyFileSync(target, backup)
           const userId = request.auth?.userId
@@ -215,7 +226,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
           return committed
         })
         return reply.send({ ok: true, sha })
-      } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace delete failed' }) }
+      } catch (err) { return reply.code((err as { statusCode?: number }).statusCode ?? 400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace delete failed' }) }
     }
   )
 

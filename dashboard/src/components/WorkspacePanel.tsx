@@ -30,7 +30,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   // the editor is one loaded-file record: label, draft and mutation target
   // cannot drift onto different files while a read is still pending
-  const [editor, setEditor] = useState<{ path: string; content: string } | null>(null);
+  const [editor, setEditor] = useState<{ path: string; content: string; sha?: string } | null>(null);
   const editorRef = useRef(editor);
   useEffect(() => {
     editorRef.current = editor;
@@ -90,7 +90,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
         if (seq === openSeq.current && selectedRef.current === path) void openFile(path);
         return;
       }
-      setEditor({ path, content: res.content });
+      setEditor({ path, content: res.content, sha: res.sha });
     } catch (err) {
       if (stale()) return;
       setError(err instanceof Error ? err.message : "cannot read file");
@@ -124,8 +124,9 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     if (!target || !target.path || busy) return;
     setBusy(true); setError(null);
     try {
-      await writeWorkspaceFile(projectId, target.path, target.content, `edit ${target.path}`, sessionId);
+      const saved = await writeWorkspaceFile(projectId, target.path, target.content, `edit ${target.path}`, sessionId, target.sha);
       mutationGen.current.set(target.path, (mutationGen.current.get(target.path) ?? 0) + 1);
+      setEditor((prev) => (prev && prev.path === target.path ? { ...prev, sha: saved.sha } : prev));
       await refresh();
     }
     catch (err) { setError(err instanceof Error ? err.message : "file save failed"); }
@@ -137,7 +138,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     if (!target || !target.path || busy || !window.confirm(`Remove ${target.path}?`)) return;
     setBusy(true); setError(null);
     try {
-      await deleteWorkspaceFile(projectId, target.path, `remove ${target.path}`, sessionId);
+      await deleteWorkspaceFile(projectId, target.path, `remove ${target.path}`, sessionId, target.sha);
       mutationGen.current.set(target.path, (mutationGen.current.get(target.path) ?? 0) + 1);
       // only clear the editor when it still shows the removed file — the
       // reader may have opened another file while the delete was in flight

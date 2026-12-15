@@ -5,5 +5,5 @@
  */
 export { workspacePathFor, workspaceRootFor } from './domain/path'
 export { isReservedRepoPath } from './domain/policy'
-export { ensureWorkspace, commitAll, applySessionWrite, isSafeRepoPath, isSecretShapedPath, isIgnoredRepoPath, resetIndexToHead, resolveAllowedRepoPath, assertNoMetadataLinks, readAt, listAt, isTrackedAtHead, diff, logCommits } from './infrastructure/git'
+export { ensureWorkspace, commitAll, applySessionWrite, isSafeRepoPath, isSecretShapedPath, isIgnoredRepoPath, resetIndexToHead, resolveAllowedRepoPath, assertNoMetadataLinks, readAt, listAt, isTrackedAtHead, blobShaAt, diff, logCommits } from './infrastructure/git'
 export { withWorkspaceLock } from './infrastructure/lock'

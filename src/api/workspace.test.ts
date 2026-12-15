@@ -193,6 +193,18 @@ test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and rest
     assert.equal((await put('tracked.txt', 'v2\n')).status, 201)
     assert.equal(JSON.parse((await getFile('tracked.txt')).body).content, 'v2\n')
 
+    // optimistic concurrency: a stale baseSha conflicts instead of overwriting
+    const trackedSha = JSON.parse((await getFile('tracked.txt')).body).sha
+    assert.match(trackedSha, /^[0-9a-f]{40}$/)
+    const stalePut = await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'tracked.txt', content: 'clobber\n', message: 'stale write', baseSha: '0'.repeat(40) }, auth(alice.token))
+    assert.equal(stalePut.status, 409)
+    assert.equal(JSON.parse((await getFile('tracked.txt')).body).content, 'v2\n')
+    const freshPut = await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'tracked.txt', content: 'v3\n', message: 'fresh write', baseSha: trackedSha }, auth(alice.token))
+    assert.equal(freshPut.status, 201)
+    const staleDel = await jsonRequest(srv.port, 'DELETE', fileRoute, { path: 'tracked.txt', message: 'remove tracked', baseSha: trackedSha }, auth(alice.token))
+    assert.equal(staleDel.status, 409)
+    assert.equal(JSON.parse((await getFile('tracked.txt')).body).content, 'v3\n')
+
     // blank commit message / trailer-injecting sessionId fail before removal
     assert.equal((await del('notes.md', { message: ' ' })).status, 400)
     assert.equal((await getFile('notes.md')).status, 200)

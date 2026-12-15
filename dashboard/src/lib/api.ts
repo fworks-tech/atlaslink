@@ -357,9 +357,9 @@ export function listWorkspaceFiles(projectId: string): Promise<{ ok: boolean; fi
   return fetchJSON<{ ok: boolean; files: string[] }>(`/projects/${encodeURIComponent(projectId)}/workspace/files`);
 }
 
-export function readWorkspaceFile(projectId: string, path: string): Promise<{ ok: boolean; content: string }> {
+export function readWorkspaceFile(projectId: string, path: string): Promise<{ ok: boolean; content: string; sha?: string }> {
   const params = new URLSearchParams({ path });
-  return fetchJSON<{ ok: boolean; content: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file?${params.toString()}`);
+  return fetchJSON<{ ok: boolean; content: string; sha?: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file?${params.toString()}`);
 }
 
 export function logWorkspaceCommits(projectId: string): Promise<{ ok: boolean; commits: WorkspaceCommit[] }> {
@@ -373,12 +373,12 @@ export function diffWorkspace(projectId: string, from: string, to: string): Prom
   return fetchJSON<{ ok: boolean; diff: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/diff?${params.toString()}`);
 }
 
-export function writeWorkspaceFile(projectId: string, path: string, content: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {
-  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "PUT", body: JSON.stringify({ path, content, message, ...(sessionId ? { sessionId } : {}) }) });
+export function writeWorkspaceFile(projectId: string, path: string, content: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string }> {
+  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "PUT", body: JSON.stringify({ path, content, message, ...(sessionId ? { sessionId } : {}), ...(baseSha !== undefined ? { baseSha } : {}) }) });
 }
 
-export function deleteWorkspaceFile(projectId: string, path: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {
-  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "DELETE", body: JSON.stringify({ path, message, ...(sessionId ? { sessionId } : {}) }) });
+export function deleteWorkspaceFile(projectId: string, path: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string }> {
+  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "DELETE", body: JSON.stringify({ path, message, ...(sessionId ? { sessionId } : {}), ...(baseSha !== undefined ? { baseSha } : {}) }) });
 }
 
 export function commitWorkspace(projectId: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {

@@ -100,7 +100,7 @@ describe("WorkspacePanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
     fireEvent.change(await screen.findByRole("textbox", { name: "Edit notes.md" }), { target: { value: "# changed" } });
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
-    await waitFor(() => expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# changed", "edit notes.md", "ses-1"));
+    await waitFor(() => expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# changed", "edit notes.md", "ses-1", undefined));
   });
 
   it("opens a commit diff against its parent", async () => {
@@ -139,7 +139,7 @@ describe("WorkspacePanel", () => {
     fireEvent.change(await screen.findByRole("textbox", { name: /Edit notes\.md/ }), { target: { value: "# spaced" } });
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
     await waitFor(() =>
-      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", " notes.md", "# spaced", "edit  notes.md", undefined)
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", " notes.md", "# spaced", "edit  notes.md", undefined, undefined)
     );
   });
 

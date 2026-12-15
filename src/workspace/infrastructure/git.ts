@@ -635,16 +635,27 @@ export async function applySessionWrite(
  * infra faults throw there instead of surfacing here)
  * @throws {Error} when `commit` or `path` fail validation before git runs
  */
-export async function isTrackedAtHead(repo: string, path: string): Promise<boolean> {
+async function lsTreeEntry(repo: string, commit: string, path: string): Promise<{ type: string; sha: string } | null> {
+  safeRev(commit)
   safeRepoPath(path)
   try {
-    const out = await git(repo, ['ls-tree', 'HEAD', '--', `./${path}`], { raw: true })
-    // a tree entry for a prefix directory is not proof the file is tracked
+    const out = await git(repo, ['ls-tree', commit, '--', `./${path}`], { raw: true })
     const fields = out.trim().split('\n')[0]?.split(/\s+/) ?? []
-    return fields[1] === 'blob'
+    return fields.length >= 3 ? { type: fields[1], sha: fields[2] } : null
   } catch {
-    return false
+    return null
   }
+}
+
+export async function isTrackedAtHead(repo: string, path: string): Promise<boolean> {
+  // a tree entry for a prefix directory is not proof the file is tracked
+  return (await lsTreeEntry(repo, 'HEAD', path))?.type === 'blob'
+}
+
+/** Blob sha of `path` at `commit`, or null when the entry is absent or not a blob. */
+export async function blobShaAt(repo: string, commit: string, path: string): Promise<string | null> {
+  const entry = await lsTreeEntry(repo, commit, path)
+  return entry?.type === 'blob' ? entry.sha : null
 }
 
 export async function readAt(repo: string, commit: string, path: string): Promise<string | null> {
