@@ -261,12 +261,14 @@ export function runSteps(session: Session | null, events: BridgeEvent[]): RunSte
     review: replied || finished,
     result: finished,
   };
-  // the active step is the first unreached one; everything before it is done
+  // the active step is the first unreached one; everything before it is done.
+  // A terminal session has no active step: a run cancelled before its first
+  // delegation never reached Delegate, and marking it active would resurrect work.
   let activeSeen = false;
   return labels.map(([key, label], i) => {
     let state: RunStepState;
     if (reached[key]) state = "done";
-    else if (!activeSeen) {
+    else if (!activeSeen && !finished) {
       state = "active";
       activeSeen = true;
     } else state = "pending";
@@ -307,14 +309,23 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
   if (!session) return { nodes, links };
 
   const names = agentNames(session, events);
+  // a member is working only while the session is live and it has not yet
+  // produced its turn — position in the list says nothing about activity,
+  // and a terminal session has no active work beside its result node
+  const isWorking = (name: string): boolean =>
+    !TERMINAL.has(session.status) &&
+    (session.status === "running" || session.status === "awaiting_input") &&
+    !(session.interaction ?? []).some((t) => t.member === name && t.role === "member");
   for (const name of names) {
-    if (nodes.length === 0) {
-      nodes.push({ id: `agent-${name}`, kind: "agent", title: name, subtitle: agentSubtitle(name), badge: { label: "working", tone: "accent" } });
-      links.push("delegates");
-    } else {
-      nodes.push({ id: `agent-${name}`, kind: "agent", title: name, subtitle: agentSubtitle(name), badge: { label: "done", tone: "ok" } });
-      links.push("resumes");
-    }
+    const working = isWorking(name);
+    nodes.push({
+      id: `agent-${name}`,
+      kind: "agent",
+      title: name,
+      subtitle: agentSubtitle(name),
+      badge: working ? { label: "working", tone: "accent" } : { label: "done", tone: "ok" },
+    });
+    links.push(nodes.length === 1 ? "delegates" : "resumes");
   }
 
   const tool = events.find((e) => e.type === "tool.called");

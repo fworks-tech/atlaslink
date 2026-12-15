@@ -78,6 +78,11 @@ describe("runSteps", () => {
     expect(steps.map((s) => s.state)).toEqual(["done", "done", "done", "active", "pending"]);
   });
 
+  it("does not mark Delegate active on a session cancelled before its first run", () => {
+    const steps = runSteps(session({ status: "cancelled" }), []);
+    expect(steps.map((s) => s.state)).toEqual(["done", "pending", "done", "done", "done"]);
+  });
+
   it("closes result on a terminal session", () => {
     const steps = runSteps(session({ status: "succeeded" }), [ev("run.started", { member: "the-reviewer" })]);
     expect(steps.at(-1)?.state).toBe("done");
@@ -118,6 +123,18 @@ describe("roomChain", () => {
     expect(chain.nodes.map((n) => n.kind)).toEqual(["agent", "tool", "human"]);
     expect(chain.links).toEqual(["delegates", "calls", "needs review"]);
     expect(chain.nodes.at(-1)?.badge).toEqual({ label: "waiting", tone: "gold" });
+  });
+
+  it("shows no working agent beside the result on a terminal session", () => {
+    const chain = roomChain(
+      session({
+        status: "succeeded",
+        interaction: [{ role: "member", member: "the-builder", at: "2026-12-13T07:00:01Z", content: "done" }],
+      }),
+      [ev("run.started", { member: "the-builder" })],
+    );
+    const agent = chain.nodes.find((n) => n.kind === "agent");
+    expect(agent?.badge).toEqual({ label: "done", tone: "ok" });
   });
 
   it("ends on a result node once the session is terminal", () => {

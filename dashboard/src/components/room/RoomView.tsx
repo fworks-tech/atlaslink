@@ -217,6 +217,7 @@ export function RoomView({
   composerNode,
   onApprove,
   onReject,
+  onReply,
 }: {
   session: Session | null;
   events: BridgeEvent[];
@@ -229,21 +230,25 @@ export function RoomView({
   composerNode?: ReactNode;
   onApprove?: () => void;
   onReject?: () => void;
+  /** reply target index is the turn's position in the original interaction order */
+  onReply?: (target: { index: number; excerpt: string }) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const model = useMemo(() => roomModel({ session, events, members, self }), [session, events, members, self]);
+  // keep each turn's original interaction index: parentId `m-{n}` and the
+  // reply target address that order, not the sorted display order
   const turns = useMemo(() => {
-    const sorted = [...(session?.interaction ?? [])].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    const sorted = (session?.interaction ?? []).map((turn, index) => ({ turn, index })).sort((a, b) => String(a.turn.at).localeCompare(String(b.turn.at)));
     // the parked question already owns the approval card — repeating it in the
     // thread would show the same words twice
     const parked = session?.nextStep?.prompt;
-    const last = sorted.at(-1);
+    const last = sorted.at(-1)?.turn;
     if (parked && last && last.role !== "user" && String(last.content ?? "") === parked) return sorted.slice(0, -1);
     return sorted;
   }, [session]);
   const receipts = useMemo(() => {
     if (!assignReceipts) return new Map<number, ReceiptState>();
-    return assignReceipts(turns.map((t) => ({ content: String(t.content ?? ""), ...(t.at ? { at: String(t.at) } : {}) })));
+    return assignReceipts(turns.map(({ turn }) => ({ content: String(turn.content ?? ""), ...(turn.at ? { at: String(turn.at) } : {}) })));
   }, [assignReceipts, turns]);
 
   useEffect(() => {
@@ -330,9 +335,13 @@ export function RoomView({
 
           <div ref={listRef} data-tour="thread" className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3" data-testid="room-turns">
             {turns.length === 0 ? <p className="text-xs text-muted">No turns yet. Hand the room a task.</p> : null}
-            {turns.map((t, i) => {
+            {turns.map(({ turn: t, index: origIndex }, i) => {
               const isUser = t.role === "user";
               const receipt = isUser ? receipts.get(i) : undefined;
+              const parentMatch = typeof t.parentId === "string" ? /^m-(\d+)$/.exec(t.parentId) : null;
+              const parentIdx = parentMatch ? parseInt(parentMatch[1], 10) : null;
+              const allTurns = session?.interaction ?? [];
+              const parent = parentIdx !== null && parentIdx >= 0 && parentIdx < allTurns.length && parentIdx !== origIndex ? allTurns[parentIdx] : undefined;
               // humans answer to a name: the signed-in user is "you", another
               // member resolves through the roster before falling back to the id
               const rosterName = t.authorId ? members.find((m) => m.id === t.authorId)?.name : undefined;
@@ -370,7 +379,22 @@ export function RoomView({
                         </span>
                       ) : null}
                     </div>
+                    {parent ? (
+                      <div className="mt-1 truncate rounded bg-line/60 px-2 py-0.5 text-[11px] text-muted" title={String(parent.content ?? "")}>
+                        ↳ {String(parent.content ?? "").slice(0, 80)}
+                      </div>
+                    ) : null}
                     <Markdown text={String(t.content ?? "")} className="mt-1 text-sm leading-relaxed text-foreground" />
+                    {onReply && isUser ? (
+                      <button
+                        type="button"
+                        onClick={() => onReply({ index: origIndex, excerpt: String(t.content ?? "").slice(0, 80) })}
+                        aria-label={`Reply to message ${origIndex + 1}`}
+                        className="mt-1 text-[11px] text-muted transition-colors hover:text-accent"
+                      >
+                        ↳ reply
+                      </button>
+                    ) : null}
                   </div>
                 </article>
               );
