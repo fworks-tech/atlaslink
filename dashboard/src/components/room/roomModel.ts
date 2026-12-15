@@ -29,7 +29,7 @@ export interface RoomPerson {
 }
 
 export type RunStepKey = "ask" | "delegate" | "steer" | "review" | "result";
-export type RunStepState = "done" | "active" | "pending";
+export type RunStepState = "done" | "active" | "pending" | "failed";
 
 export interface RunStep {
   n: number;
@@ -198,9 +198,11 @@ export function roomParticipants(args: {
       initial: initialOf(name),
       kind: "agent",
       detail: agentSubtitle(name),
-      badge: done
-        ? { label: "done", tone: "ok" }
-        : { label: session?.status === "running" || session?.status === "awaiting_input" ? "working" : "idle", tone: session?.status === "running" || session?.status === "awaiting_input" ? "accent" : "muted" },
+      badge: session?.status === "failed"
+        ? { label: "failed", tone: "danger" }
+        : done
+          ? { label: "done", tone: "ok" }
+          : { label: session?.status === "running" || session?.status === "awaiting_input" ? "working" : "idle", tone: session?.status === "running" || session?.status === "awaiting_input" ? "accent" : "muted" },
     });
   }
   return { humans, agents };
@@ -259,15 +261,18 @@ export function runSteps(session: Session | null, events: BridgeEvent[]): RunSte
     events.some((e) => e.type === "session.steer") ||
     (session?.interaction ?? []).some((t, i) => t.role === "user" && i > 0);
   const finished = Boolean(session && TERMINAL.has(session.status));
+  const failed = session?.status === "failed";
 
   // steer is an optional step: once the run moved on to review (or finished)
   // without one, the step is behind us, not the active one. Review is only
   // reached after the human answered — a parked ask keeps it active.
+  // A failed run reached only what the evidence shows; finishing must not
+  // paint unreached steps green.
   const reached: Record<RunStepKey, boolean> = {
     ask: asked,
     delegate: delegated,
-    steer: steered || awaitingNow || replied || finished,
-    review: replied || finished,
+    steer: steered || awaitingNow || replied || (finished && !failed),
+    review: replied || (finished && !failed),
     result: finished,
   };
   // the active step is the first unreached one; everything before it is done.
@@ -276,7 +281,8 @@ export function runSteps(session: Session | null, events: BridgeEvent[]): RunSte
   let activeSeen = false;
   return labels.map(([key, label], i) => {
     let state: RunStepState;
-    if (reached[key]) state = "done";
+    if (failed && key === "result") state = "failed";
+    else if (reached[key]) state = "done";
     else if (!activeSeen && !finished) {
       state = "active";
       activeSeen = true;
@@ -326,11 +332,13 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
       kind: "agent",
       title: name,
       subtitle: agentSubtitle(name),
-      badge: hasTurn
-        ? { label: "done", tone: "ok" }
-        : live
-          ? { label: "working", tone: "accent" }
-          : { label: "idle", tone: "muted" },
+      badge: session.status === "failed"
+        ? { label: "failed", tone: "danger" }
+        : hasTurn
+          ? { label: "done", tone: "ok" }
+          : live
+            ? { label: "working", tone: "accent" }
+            : { label: "idle", tone: "muted" },
     });
     links.push(nodes.length === 1 ? "delegates" : "resumes");
   }
@@ -344,7 +352,13 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
       kind: "tool",
       title: `tool · ${toolName}`,
       subtitle: results > 0 ? `${results} match${results === 1 ? "" : "es"}` : "running",
-      badge: results > 0 ? { label: "done", tone: "ok" } : { label: "running", tone: "accent" },
+      badge: results > 0
+        ? { label: "done", tone: "ok" }
+        : session.status === "failed"
+          ? { label: "failed", tone: "danger" }
+          : session.status === "cancelled"
+            ? { label: "cancelled", tone: "muted" }
+            : { label: "running", tone: "accent" },
     });
     links.push("calls");
   }

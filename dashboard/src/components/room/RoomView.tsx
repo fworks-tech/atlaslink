@@ -109,6 +109,7 @@ function PersonLink({ label }: { label: string }) {
 
 function StepRow({ step }: { step: RunStep }) {
   const active = step.state === "active";
+  const failed = step.state === "failed";
   const done = step.state === "done";
   return (
     <li
@@ -117,16 +118,18 @@ function StepRow({ step }: { step: RunStep }) {
     >
       <span
         className={`grid h-6 w-6 place-items-center rounded-md border font-mono text-[11px] ${
-          done
-            ? "border-ok/40 bg-ok/10 text-ok"
-            : active
+          failed
+            ? "border-danger/40 bg-danger/10 text-danger"
+            : done
+              ? "border-ok/40 bg-ok/10 text-ok"
+              : active
               ? "border-accent/50 bg-accent/15 text-accent"
               : "border-line bg-line/40 text-muted"
         }`}
       >
         {String(step.n).padStart(2, "0")}
       </span>
-      <span className={`text-sm ${done || active ? "text-foreground" : "text-muted"}`}>{step.label}</span>
+      <span className={`text-sm ${done || active || failed ? "text-foreground" : "text-muted"}`}>{step.label}</span>
       {active ? <span className="ml-auto h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" /> : null}
     </li>
   );
@@ -324,6 +327,12 @@ export function RoomView({
               {model.status.label}
             </span>
           </div>
+
+          {session?.status === "failed" && session.error ? (
+            <p role="alert" className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger">
+              This run failed: {session.error}
+            </p>
+          ) : null}
 
           {model.chips.length > 0 ? (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-4 py-2">

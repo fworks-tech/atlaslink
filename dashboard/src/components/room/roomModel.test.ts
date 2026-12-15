@@ -168,6 +168,20 @@ describe("roomChain", () => {
     expect(agent?.badge).toEqual({ label: "idle", tone: "muted" });
   });
 
+  it("does not paint a failed run green: result step and badges read failed", () => {
+    const failedSession = session({
+      status: "failed",
+      task: { member: "the-builder", prompt: "build it" },
+      interaction: [{ role: "member", member: "the-builder", at: "2026-12-13T07:00:01Z", content: "partial" }],
+    });
+    const steps = runSteps(failedSession, [ev("run.started", { member: "the-builder" })]);
+    expect(steps.find((s) => s.key === "result")?.state).toBe("failed");
+    expect(steps.find((s) => s.key === "review")?.state).not.toBe("done");
+    const chain = roomChain(failedSession, [ev("tool.called", { name: "grep" })]);
+    expect(chain.nodes.find((n) => n.kind === "agent")?.badge).toEqual({ label: "failed", tone: "danger" });
+    expect(chain.nodes.find((n) => n.kind === "tool")?.badge).toEqual({ label: "failed", tone: "danger" });
+  });
+
   it("ends on a result node once the session is terminal", () => {
     const chain = roomChain(session({ status: "succeeded" }), [ev("run.started", { member: "the-fixer" })]);
     expect(chain.nodes.at(-1)).toMatchObject({ kind: "result", title: "result" });
