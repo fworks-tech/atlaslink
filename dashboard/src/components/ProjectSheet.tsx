@@ -15,12 +15,16 @@ import type { Project, Session } from "@/lib/types";
 export function ProjectSheet({
   project,
   sessions,
+  sessionsLoading = false,
+  sessionsError = null,
   onClose,
   onAskAtlas,
   onSelectSession,
 }: {
   project: Project | null;
   sessions: Session[];
+  sessionsLoading?: boolean;
+  sessionsError?: string | null;
   onClose: () => void;
   onAskAtlas: (projectId: string) => void;
   onSelectSession: (sessionId: string) => void;
@@ -52,6 +56,8 @@ export function ProjectSheet({
               key={option}
               size="sm"
               role="tab"
+              id={`project-tab-${option}`}
+              aria-controls={`project-panel-${option}`}
               aria-selected={tab === option}
               variant={tab === option ? "secondary" : "ghost"}
               onClick={() => setTab(option)}
@@ -62,7 +68,12 @@ export function ProjectSheet({
         </div>
 
         {tab === "sessions" ? (
-          sessions.length === 0 ? (
+          <div role="tabpanel" id="project-panel-sessions" aria-labelledby="project-tab-sessions">
+          {sessionsLoading ? (
+            <p className="text-sm text-muted" role="status">Loading sessions…</p>
+          ) : sessionsError ? (
+            <EmptyState title="Could not load sessions" body={sessionsError} />
+          ) : sessions.length === 0 ? (
             <EmptyState
               title="No sessions in this project yet"
               body="Ask Atlas here and the first room opens in this project."
@@ -85,11 +96,14 @@ export function ProjectSheet({
                 </li>
               ))}
             </ul>
-          )
+          )}
+          </div>
         ) : (
-          <ErrorBoundary>
-            <WorkspacePanel key={project.id} projectId={project.id} />
-          </ErrorBoundary>
+          <div role="tabpanel" id="project-panel-workspace" aria-labelledby="project-tab-workspace">
+            <ErrorBoundary>
+              <WorkspacePanel key={project.id} projectId={project.id} />
+            </ErrorBoundary>
+          </div>
         )}
       </div>
     </Sheet>

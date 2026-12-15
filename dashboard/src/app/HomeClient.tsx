@@ -22,7 +22,7 @@ import { useEvents } from "@/hooks/useEvents";
 import { decodeShareLink, encodeShareLink, canonicalUrl } from "@/lib/shareLink";
 import { hasStoredSidebarOpen, loadSidebarOpen, saveSidebarOpen } from "@/lib/sidebarState";
 import { clearLastSession, isDiagramMode, loadDiagramMode, loadLastSession, saveDiagramMode, saveLastSession } from "@/lib/uiPrefs";
-import { replyToSession, steerSession, cancelSession, createTask, askFollowup, getMembers, ApiError } from "@/lib/api";
+import { replyToSession, steerSession, cancelSession, createTask, askFollowup, getMembers, getTasks, ApiError } from "@/lib/api";
 import { ChatComposer, type ReplyTarget } from "@/components/ChatComposer";
 import { WorkspacePanel } from "@/components/WorkspacePanel";
 import { AgentManager } from "@/components/AgentManager";
@@ -94,7 +94,27 @@ function HomeInner() {
   // stays the only thing stacked under the header.
   const [sheet, setSheet] = useState<null | "diagram" | "agents" | "workspace">(null);
   const [openProjectId, setOpenProjectId] = useState<string | null>(null);
+  // the global sessions page may not contain this project's rows — fetch them
+  // per project so the sheet's empty state only follows a confirmed empty result
+  const [projectSessions, setProjectSessions] = useState<{ id: string; sessions: Session[]; loading: boolean; error: string | null }>({ id: "", sessions: [], loading: false, error: null });
+  useEffect(() => {
+    if (!openProjectId) return;
+    let cancelled = false;
+    const forId = openProjectId;
+    void getTasks(50, 0, forId)
+      .then((res) => {
+        if (!cancelled) setProjectSessions({ id: forId, sessions: res.sessions, loading: false, error: null });
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setProjectSessions({ id: forId, sessions: [], loading: false, error: err instanceof Error ? err.message : "failed to load project sessions" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openProjectId]);
   const [composerProjectId, setComposerProjectId] = useState<string | undefined>(undefined);
+  const [composerProjectRequest, setComposerProjectRequest] = useState(0);
+  const [tourOpen, setTourOpen] = useState(false);
   const copyTimer = useRef<number | null>(null);
   // Sidebar drawer: open on desktop, closed on phones unless the user chose
   // otherwise. The phone default adjusts during render (React's "adjust
@@ -119,14 +139,14 @@ function HomeInner() {
     if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      // an open sheet owns Escape — stopPropagation cannot recall this listener
-      if (sheet || openProjectId) return;
+      // an open sheet (or the tour) owns Escape — stopPropagation cannot recall this listener
+      if (sheet || openProjectId || tourOpen) return;
       setSidebarOpen(false);
       toggleRef.current?.focus();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [sidebarOpen, sheet, openProjectId]);
+  }, [sidebarOpen, sheet, openProjectId, tourOpen]);
   const closeSidebar = useCallback(() => {
     setSidebarOpen(false);
     toggleRef.current?.focus();
@@ -344,6 +364,9 @@ function HomeInner() {
 
   const handleNodeClick = useCallback(
     (id: string, type: string, data: unknown) => {
+      // the diagram sheet would cover the inspector (z-50 over z-40) and its
+      // focus trap would reclaim Tab — close it so the inspector is usable
+      setSheet(null);
       setInspectorNode({ id, type, data });
       const params = new URLSearchParams(searchParams.toString());
       params.set("node", id);
@@ -592,6 +615,7 @@ function HomeInner() {
                   self={session ? { id: session.userId, name: session.email } : null}
                   onApprove={() => void sendReply("approve")}
                   onReject={() => void sendReply("reject")}
+                  onReply={(target) => setReply({ sid: selectedSessionId, target })}
                   composerNode={
                     selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
                       <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
@@ -675,6 +699,7 @@ function HomeInner() {
               <SessionComposer
                 projects={projects}
                 defaultProjectId={composerProjectId}
+                defaultProjectRequest={composerProjectRequest}
                 onCreateSession={handleSelectSession}
               />
             </ErrorBoundary>
@@ -688,10 +713,13 @@ function HomeInner() {
       </main>
       <ProjectSheet
         project={projects.find((p) => p.id === openProjectId) ?? null}
-        sessions={sessions.filter((s) => s.projectId === openProjectId)}
+        sessions={projectSessions.id === openProjectId ? projectSessions.sessions : []}
+        sessionsLoading={projectSessions.id === openProjectId ? projectSessions.loading : true}
+        sessionsError={projectSessions.id === openProjectId ? projectSessions.error : null}
         onClose={() => setOpenProjectId(null)}
         onAskAtlas={(projectId) => {
           setComposerProjectId(projectId);
+          setComposerProjectRequest((r) => r + 1);
           setOpenProjectId(null);
           handleCloseSession();
         }}
@@ -700,7 +728,7 @@ function HomeInner() {
           handleSelectSession(sessionId);
         }}
       />
-      <OnboardingTour />
+      <OnboardingTour onOpenChange={setTourOpen} screenKey={selectedSessionId ?? "composer"} />
       </div>
   );
 }

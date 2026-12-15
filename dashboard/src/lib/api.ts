@@ -422,7 +422,7 @@ export function getProfile(): Promise<ProfileResponse> {
 export function updateProfile(displayName: string): Promise<ProfileResponse> {
   return fetchJSON<ProfileResponse>("/auth/me", { method: "PATCH", body: JSON.stringify({ displayName }) }).then((response) => {
     const current = loadAuth();
-    if (current) saveAuth(current.jwt, current.email, current.userId, response.user.display_name);
+    if (current && current.userId === response.user.id) saveAuth(current.jwt, current.email, current.userId, response.user.display_name);
     return response;
   });
 }

@@ -46,7 +46,11 @@ export default function LoginPage() {
       ? "Use at least 8 characters."
       : null;
   const confirmError =
-    touched.confirm && mode === "register" && confirm.length > 0 && confirm !== password ? "Passwords do not match." : null;
+    touched.confirm && mode === "register" && confirm.length === 0
+      ? "Enter the password confirmation."
+      : touched.confirm && mode === "register" && confirm.length > 0 && confirm !== password
+        ? "Passwords do not match."
+        : null;
   const invalid = Boolean(emailError || passwordError || confirmError);
 
   const submit = async (e: React.FormEvent): Promise<void> => {

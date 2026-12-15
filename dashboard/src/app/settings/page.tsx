@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { loadAuth } from "@/lib/auth";
 import { useRouter } from "next/navigation";
 import { Button, Callout, Field } from "@/components/ui";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -17,21 +18,29 @@ export default function SettingsPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // a late profile load must not overwrite what the reader already typed
+  const nameEdited = useRef(false);
 
   useEffect(() => {
     if (!session) return;
+    let cancelled = false;
+    const forUserId = session.userId;
     void Promise.all([getProfile(), getAgents()]).then(([profile, catalog]) => {
+      if (cancelled || loadAuth()?.userId !== forUserId) return;
       setEmail(profile.user.email);
-      setName(profile.user.display_name || profile.user.email.split("@")[0] || "");
+      if (!nameEdited.current) setName(profile.user.display_name || profile.user.email.split("@")[0] || "");
       setAgents(catalog);
-    }).catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load settings."));
+    }).catch((err: unknown) => { if (!cancelled) setError(err instanceof Error ? err.message : "Could not load settings."); });
+    return () => {
+      cancelled = true;
+    };
   }, [router, session]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) { setError("Enter a display name."); return; }
     setBusy(true); setError(null); setStatus(null);
-    try { await updateProfile(name.trim()); setStatus("Profile saved. Your name will appear in rooms and mentions."); }
+    try { await updateProfile(name.trim()); nameEdited.current = false; setStatus("Profile saved. Your name will appear in rooms and mentions."); }
     catch (err) { setError(err instanceof Error ? err.message : "Could not save profile."); }
     finally { setBusy(false); }
   }
@@ -49,7 +58,7 @@ export default function SettingsPage() {
         <section className="rounded-panel border border-line bg-surface/80 p-5 shadow-card">
           <div className="mb-5"><h2 className="text-base font-semibold text-foreground">Profile</h2><p className="mt-1 text-sm text-muted">This is how humans see you in the room and in @mentions.</p></div>
           <form onSubmit={save} className="space-y-4">
-            <Field label="Display name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} autoComplete="nickname" />
+            <Field label="Display name" value={name} maxLength={80} onChange={(e) => { nameEdited.current = true; setName(e.target.value); }} autoComplete="nickname" />
             <Field label="Email" value={email} readOnly hint="Email changes are intentionally not part of this surface." />
             <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save profile"}</Button>
           </form>

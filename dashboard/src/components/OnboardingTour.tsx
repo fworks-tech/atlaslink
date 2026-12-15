@@ -72,7 +72,7 @@ interface Rect {
  * Every state update here reads the DOM, an external system, so each one runs
  * in a timer or animation-frame callback rather than in an effect body.
  */
-export function OnboardingTour() {
+export function OnboardingTour({ onOpenChange, screenKey }: { onOpenChange?: (open: boolean) => void; screenKey?: string } = {}) {
   const searchParams = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -82,17 +82,23 @@ export function OnboardingTour() {
   const [rect, setRect] = useState<Rect | null>(null);
   const [present, setPresent] = useState<string[]>([]);
 
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
+
   const steps = useMemo(() => STEPS.filter((s) => present.includes(s.target)), [present]);
   const step = steps[index];
 
-  // 1. which anchors exist on this screen (and whether to offer the tour)
+  // which anchors exist on this screen (re-measured on screen change, even
+  // when the pathname stays /atlas — a session switch swaps the anchors)
   useEffect(() => {
     const measure = (): void => {
       const found = STEPS.filter((s) => document.querySelector(`[data-tour="${s.target}"]`)).map((s) => s.target);
       setPresent(found);
       if (found.length > 0 && (forced || !completed())) {
         setOpen(true);
-        setIndex(0);
+        // preserve progress on re-measurement; only clamp to what exists now
+        setIndex((cur) => Math.min(cur, Math.max(0, found.length - 1)));
       }
     };
     const first = window.setTimeout(measure, 0);
@@ -101,21 +107,46 @@ export function OnboardingTour() {
       window.clearTimeout(first);
       window.clearTimeout(settled);
     };
-  }, [forced, pathname]);
+  }, [forced, pathname, screenKey]);
 
-  // 2. where the current anchor sits
+  // where the current anchor sits; keep the highlight glued to it through
+  // resize/scroll/size changes instead of freezing the opening rectangle
   useEffect(() => {
     if (!open || !step) return;
     const el = document.querySelector(`[data-tour="${step.target}"]`);
-    if (!el) return;
+    if (!el) {
+      // the anchor left the screen: skip to the next surviving step (deferred
+      // out of the effect body — these are DOM-driven state updates)
+      const skip = window.setTimeout(() => {
+        const nextIdx = steps.findIndex((s, i) => i > index && document.querySelector(`[data-tour="${s.target}"]`));
+        setRect(null);
+        if (nextIdx >= 0) setIndex(nextIdx);
+        else setOpen(false);
+      }, 0);
+      return () => window.clearTimeout(skip);
+    }
     // jsdom has no layout engine: scrolling is best-effort
     el.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    const frame = window.requestAnimationFrame(() => {
-      const box = el.getBoundingClientRect();
-      setRect({ top: box.top, left: box.left, width: box.width, height: box.height });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, step, index]);
+    let frame = 0;
+    const update = (): void => {
+      cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const box = el.getBoundingClientRect();
+        setRect({ top: box.top, left: box.left, width: box.width, height: box.height });
+      });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+      observer?.disconnect();
+    };
+  }, [open, step, index, steps]);
 
   const close = useCallback(
     (persist = true) => {
@@ -137,7 +168,6 @@ export function OnboardingTour() {
     closeRef.current = close;
   }, [close]);
 
-  // 3. Escape ends the tour
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent): void => {

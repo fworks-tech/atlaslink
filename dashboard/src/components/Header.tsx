@@ -46,6 +46,10 @@ export default function Header() {
   const { notifications, unreadCount, markRead } = useNotifications({ poll: session !== null });
   const links = navLinks.filter((link) => !link.signedInOnly || session !== null);
 
+  // losing the session (sign-out in another tab) closes Account with it —
+  // adjust during render, the same pattern the sidebar phone default uses
+  if (!session && accountOpen) setAccountOpen(false);
+
   return (
     <nav className="border-b border-line">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
@@ -166,7 +170,7 @@ export default function Header() {
       </Sheet>
 
       <Sheet
-        open={accountOpen}
+        open={accountOpen && session !== null}
         onClose={() => setAccountOpen(false)}
         title="Account"
         description={session?.email}

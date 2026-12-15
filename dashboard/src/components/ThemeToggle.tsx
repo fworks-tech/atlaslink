@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 import { IconSun, IconMoonStars } from "@tabler/icons-react";
 import { loadTheme, saveTheme, type Theme } from "@/lib/uiPrefs";
 
@@ -16,17 +16,38 @@ export function resolveInitialTheme(): Theme {
   return loadTheme() ?? "dark";
 }
 
+// one shared theme for every control (header, menu, account, settings):
+// independent local state left the other controls stale after a toggle
+let currentTheme: Theme | null = null;
+const themeListeners = new Set<() => void>();
+
+function subscribeTheme(listener: () => void): () => void {
+  themeListeners.add(listener);
+  return () => {
+    themeListeners.delete(listener);
+  };
+}
+
+function readTheme(): Theme {
+  // a stored choice made outside this store (another mount/session) wins
+  const stored = loadTheme();
+  if (stored) currentTheme = stored;
+  if (currentTheme === null) currentTheme = resolveInitialTheme();
+  return currentTheme;
+}
+
+function writeTheme(next: Theme): void {
+  currentTheme = next;
+  saveTheme(next);
+  applyTheme(next);
+  themeListeners.forEach((listener) => listener());
+}
+
 export default function ThemeToggle({ className }: { className?: string }) {
-  // resolved during the first client render; the label/pressed state is
-  // client-only truth, so hydration text drift is suppressed below —
-  // the pre-paint script in layout.tsx already set the right palette on <html>
-  const [theme, setTheme] = useState<Theme>(() => resolveInitialTheme());
+  const theme = useSyncExternalStore(subscribeTheme, readTheme, () => "dark" as Theme);
 
   const toggle = () => {
-    const next: Theme = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    saveTheme(next);
-    applyTheme(next);
+    writeTheme(theme === "dark" ? "light" : "dark");
   };
 
   return (
