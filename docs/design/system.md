@@ -72,9 +72,9 @@ controls inline.
 | Primitive | Anatomy | States |
 | --- | --- | --- |
 | `Button` | label, optional leading icon, `variant` primary/secondary/ghost/danger, `size` sm/md | hover, active, focus-visible ring, disabled, busy (spinner, label kept) |
-| `IconButton` | 32/44 square, `aria-label` required | same as Button |
+| `IconButton` (planned) | 32/44 square, `aria-label` required | same as Button |
 | `Card` | `surface`/`raised`, optional `interactive` | hover lift only when interactive |
-| `Badge` | tone accent/gold/ok/warn/danger/muted | static |
+| `Badge` | tone neutral/accent/gold/ok/warn/danger | static |
 | `Field` | label, control, hint, error; `input`/`textarea`/`select` | focus ring, invalid, disabled |
 | `SectionHeader` | micro eyebrow, title, description, actions slot | static |
 | `EmptyState` | icon, title, body, one primary action | static |

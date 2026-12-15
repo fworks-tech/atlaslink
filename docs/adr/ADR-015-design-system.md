@@ -37,7 +37,8 @@ Measured in the tree today:
    regardless of `prefers-color-scheme`; the stored choice (`atlaslink:ui:theme`)
    still wins and `[data-theme="light"]` keeps a full, contrast-checked palette.
 3. **Primitives before pages.** `dashboard/src/components/ui/` owns Button,
-   IconButton, Card, Badge, Field, SectionHeader, EmptyState, Callout and Sheet.
+   Card, Badge, Field, SectionHeader, EmptyState, Callout and Sheet
+   (`IconButton` is planned, not yet implemented).
    Pages compose primitives; a page never styles a control inline. The
    primitives consume tokens only — no hex, no Tailwind palette utilities.
 4. **One surface per question.** A session has exactly one primary surface (the
@@ -54,8 +55,11 @@ Measured in the tree today:
   screen drops to layout only.
 - Mantine stays for behaviour that is genuinely hard (focus-trapped modal,
   tooltip positioning) but must render through the theme bridge in
-  `tokens.ts`; Mantine components may not introduce colours of their own.
-- A palette change is a one-file change plus a test run, not a grep across 59
-  buttons.
+  `dashboard/mantine-theme.mjs`; Mantine components may not introduce colours
+  of their own.
+- A palette change edits `globals.css` and `tokens.ts` together (the parity
+  tests fail when they diverge); accent or gold changes also update
+  `dashboard/mantine-theme.mjs`. Validate with
+  `npx vitest run src/design/tokens.test.ts` from `dashboard/`.
 - The room's look is the reference: `docs/design/system.md` is the living spec
   and the source of truth for tokens, primitives and flow rules.
