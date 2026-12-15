@@ -1,7 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import { rmSync } from 'node:fs'
+import { chmodSync, copyFileSync, lstatSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { SessionBackend } from '../session/sessionBackend'
-import { applySessionWrite, commitAll, diff, ensureWorkspace, isSafeRepoPath, listAt, logCommits, readAt, resolveAllowedRepoPath, workspacePathFor } from '../workspace'
+import { applySessionWrite, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isSafeRepoPath, listAt, logCommits, readAt, withWorkspaceLock, workspacePathFor } from '../workspace'
 import { DEFAULT_TENANT_ID } from '../session/migrations'
 import { tenantBackendForRequest } from './tenant'
 import { canReadProject, canWriteProject } from './projectAcl'
@@ -131,6 +134,9 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
       if (!ctx) return reply
       if (!(await canWriteProject(ctx.backend, request.params.projectId, request.auth?.userId))) return reply.code(403).send({ ok: false, error: 'viewer cannot edit workspace' })
       if (!isSafeRepoPath(request.body.path ?? '')) return reply.code(400).send({ ok: false, error: 'unsafe file path' })
+      // an ignored untracked target would write to disk but never commit
+      // (commitAll skips it), returning a SHA that does not contain the file
+      if (await isIgnoredRepoPath(ctx.repo, request.body.path!)) return reply.code(400).send({ ok: false, error: 'path is ignored by the workspace' })
       try {
         const sha = await applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message: request.body.message!, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
         return reply.code(201).send({ ok: true, sha })
@@ -146,10 +152,46 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
       if (!ctx) return reply
       if (!(await canWriteProject(ctx.backend, request.params.projectId, request.auth?.userId))) return reply.code(403).send({ ok: false, error: 'viewer cannot edit workspace' })
       if (!isSafeRepoPath(request.body.path ?? '')) return reply.code(400).send({ ok: false, error: 'unsafe file path' })
+      const message = request.body.message!
+      const sessionId = request.body.sessionId
+      // Validate commit options before touching disk (mirrors commitAll): a
+      // blank message or trailer-injecting sessionId must leave the file intact
+      if (!message.trim()) return reply.code(400).send({ ok: false, error: 'message must not be blank' })
+      if (sessionId && /[\r\n]/.test(sessionId)) return reply.code(400).send({ ok: false, error: 'sessionId must be a single line' })
       try {
-        const target = resolveAllowedRepoPath(ctx.repo, request.body.path!)
-        rmSync(target, { force: true })
-        const sha = await commitAll(ctx.repo, { message: request.body.message!, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+        // Hold the workspace lock across the path checks, removal, commit and
+        // rollback: commitAll takes the same (reentrant) lock, and without
+        // this an unlocked removal can race a locked PUT's commit.
+        const sha = await withWorkspaceLock(ctx.repo, async () => {
+          // Reject symlink segments anywhere in the requested path: resolving
+          // first would canonicalize a link to its target and delete that
+          // file instead of the requested entry
+          let target = realpathSync.native(ctx.repo)
+          for (const segment of request.body.path!.split('/')) {
+            target = join(target, segment)
+            if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
+              throw new Error(`refusing to delete through symlink: ${JSON.stringify(request.body.path)}`)
+            }
+          }
+          // Snapshot outside the repo so a failed commit can restore the file
+          // without the backup ever being seen (and staged) by git add -A
+          const stat = lstatSync(target, { throwIfNoEntry: false })
+          const backup = join(tmpdir(), `atlaslink-delete-${randomUUID()}.bak`)
+          if (stat) copyFileSync(target, backup)
+          try {
+            rmSync(target, { force: true })
+            const committed = await commitAll(ctx.repo, { message, ...(sessionId ? { sessionId } : {}) })
+            if (stat) rmSync(backup, { force: true })
+            return committed
+          } catch (err) {
+            if (stat) {
+              copyFileSync(backup, target)
+              chmodSync(target, stat.mode)
+              rmSync(backup, { force: true })
+            }
+            throw err
+          }
+        })
         return reply.send({ ok: true, sha })
       } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace delete failed' }) }
     }

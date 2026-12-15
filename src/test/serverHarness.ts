@@ -130,12 +130,15 @@ export function jsonRequest(
   body?: unknown,
   headers: Record<string, string> = {}
 ): Promise<{ status: number; body: string; headers: Record<string, string | string[] | undefined> }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? undefined : JSON.stringify(body)
     const req = request(
       `http://127.0.0.1:${port}${path}`,
       {
         method,
-        headers: body === undefined ? headers : { 'content-type': 'application/json', ...headers },
+        // explicit Content-Length: chunked bodies are rejected by Node's
+        // strict HTTP parser on DELETE, which reset the connection instead
+        headers: payload === undefined ? headers : { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)), ...headers },
       },
       (r) => {
         let data = ''
@@ -144,7 +147,8 @@ export function jsonRequest(
         r.on('end', () => resolve({ status: r.statusCode ?? 0, body: data, headers: r.headers }))
       }
     )
-    if (body !== undefined) req.write(JSON.stringify(body))
+    req.on('error', reject)
+    if (payload !== undefined) req.write(payload)
     req.end()
   })
 }

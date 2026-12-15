@@ -137,6 +137,27 @@ function assertAllowedTarget(root: string, target: string, rawPath: string): voi
   }
 }
 
+/**
+ * Whether git would ignore `path` in `repo`. Tracked paths are never
+ * reported ignored (`check-ignore` consults the index by default), so a
+ * tracked file stays writable even when a later pattern matches it.
+ *
+ * @throws {Error} on any git failure other than the not-ignored exit code
+ */
+export async function isIgnoredRepoPath(repo: string, path: string): Promise<boolean> {
+  try {
+    await execFileAsync('git', ['-C', repo, `--git-dir=${join(repo, '.git')}`, `--work-tree=${repo}`, 'check-ignore', '-q', '--', path], {
+      maxBuffer: MAX_BUFFER,
+      env: gitEnv(),
+    })
+    return true
+  } catch (err) {
+    // git exits 1 when the path is not ignored; anything else is a real failure
+    if ((err as { code?: unknown }).code === 1) return false
+    throw err
+  }
+}
+
 export function resolveAllowedRepoPath(root: string, rawPath: string): string {
   const normalized = rawPath.replace(/\\/g, '/')
   if (!isSafeRepoPath(normalized)) throw new Error(`Path traversal denied: ${JSON.stringify(rawPath)}`)

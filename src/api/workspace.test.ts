@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { workspacePathFor, workspaceRootFor } from '../workspace'
 import {
   cleanup,
@@ -150,6 +150,63 @@ test('Phase D: workspace diff/file/commit error paths and size limits', async ()
     assert.equal((await jsonRequest(srv.port, 'POST', `/v1/projects/${projectId}/workspace/commit`, { message: 'big' }, auth(alice.token))).status, 201)
     assert.equal((await jsonRequest(srv.port, 'GET', `/v1/projects/${projectId}/workspace/file?path=big.txt`, undefined, auth(alice.token))).status, 413)
     assert.equal((await jsonRequest(srv.port, 'GET', `/v1/projects/${projectId}/workspace/diff`, undefined, auth(alice.token))).status, 413)
+  } finally {
+    await srv.close()
+    closeAuth()
+    cleanup(dir)
+  }
+})
+
+test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and restores on failure', async () => {
+  const dir = tmpDataDir()
+  const { authStore, close: closeAuth } = await createAuthStore()
+  const srv = await startServer(dir, { authStore, jwtSecret: JWT_SECRET })
+  try {
+    const alice = await register(srv.port, 'alice-we@example.com')
+    const projectId = JSON.parse(
+      (await jsonRequest(srv.port, 'POST', '/v1/projects', { name: 'ws-edit' }, auth(alice.token))).body
+    ).project.id
+    const repo = workspacePathFor(workspaceRootFor(dir), alice.tenantId, projectId)
+    const fileRoute = `/v1/projects/${projectId}/workspace/file`
+    // lazy-init the repo so .gitignore exists on disk
+    assert.equal((await jsonRequest(srv.port, 'GET', `/v1/projects/${projectId}/workspace/files`, undefined, auth(alice.token))).status, 200)
+
+    const put = (path: string, content: string) =>
+      jsonRequest(srv.port, 'PUT', fileRoute, { path, content, message: `write ${path}` }, auth(alice.token))
+    const del = (path: string, body: Record<string, string>) =>
+      jsonRequest(srv.port, 'DELETE', fileRoute, { path, ...body }, auth(alice.token))
+    const getFile = (path: string) =>
+      jsonRequest(srv.port, 'GET', `${fileRoute}?path=${encodeURIComponent(path)}`, undefined, auth(alice.token))
+
+    assert.equal((await put('notes.md', '# notes\n')).status, 201)
+
+    // ignored untracked target: rejected before anything is written
+    writeFileSync(`${repo}/.gitignore`, `${readFileSync(`${repo}/.gitignore`, 'utf8')}draft.txt\n`, 'utf8')
+    assert.equal((await put('draft.txt', 'ignored\n')).status, 400)
+    assert.equal(existsSync(`${repo}/draft.txt`), false)
+    assert.equal((await getFile('draft.txt')).status, 404)
+
+    // a tracked file stays writable even when a pattern later matches it
+    assert.equal((await put('tracked.txt', 'v1\n')).status, 201)
+    writeFileSync(`${repo}/.gitignore`, `${readFileSync(`${repo}/.gitignore`, 'utf8')}tracked.txt\n`, 'utf8')
+    assert.equal((await put('tracked.txt', 'v2\n')).status, 201)
+    assert.equal(JSON.parse((await getFile('tracked.txt')).body).content, 'v2\n')
+
+    // blank commit message / trailer-injecting sessionId fail before removal
+    assert.equal((await del('notes.md', { message: ' ' })).status, 400)
+    assert.equal((await getFile('notes.md')).status, 200)
+    assert.equal((await del('notes.md', { message: 'remove notes', sessionId: 'a\nb' })).status, 400)
+    assert.equal(JSON.parse((await getFile('notes.md')).body).content, '# notes\n')
+
+    // deleting a symlink entry is refused and its target survives untouched
+    symlinkSync(`${repo}/notes.md`, `${repo}/link.txt`, 'file')
+    assert.equal((await del('link.txt', { message: 'remove link' })).status, 400)
+    assert.equal(existsSync(`${repo}/link.txt`), true)
+    assert.equal(JSON.parse((await getFile('notes.md')).body).content, '# notes\n')
+
+    // happy-path delete commits the removal
+    assert.equal((await del('notes.md', { message: 'remove notes' })).status, 200)
+    assert.equal((await getFile('notes.md')).status, 404)
   } finally {
     await srv.close()
     closeAuth()

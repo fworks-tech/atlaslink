@@ -9,6 +9,7 @@ test('workspace module exposes only the safe surface', () => {
     'commitAll',
     'diff',
     'ensureWorkspace',
+    'isIgnoredRepoPath',
     'isReservedRepoPath',
     'isSafeRepoPath',
     'isSecretShapedPath',
