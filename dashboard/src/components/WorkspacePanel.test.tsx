@@ -8,6 +8,8 @@ const apiMock = vi.hoisted(() => ({
   logWorkspaceCommits: vi.fn(),
   diffWorkspace: vi.fn(),
   commitWorkspace: vi.fn(),
+  writeWorkspaceFile: vi.fn(),
+  deleteWorkspaceFile: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -16,6 +18,8 @@ vi.mock("@/lib/api", () => ({
   logWorkspaceCommits: apiMock.logWorkspaceCommits,
   diffWorkspace: apiMock.diffWorkspace,
   commitWorkspace: apiMock.commitWorkspace,
+  writeWorkspaceFile: apiMock.writeWorkspaceFile,
+  deleteWorkspaceFile: apiMock.deleteWorkspaceFile,
 }));
 
 afterEach(cleanup);
@@ -33,16 +37,26 @@ describe("WorkspacePanel", () => {
     apiMock.readWorkspaceFile.mockResolvedValue({ ok: true, content: "# hello\n" });
     apiMock.diffWorkspace.mockResolvedValue({ ok: true, diff: "+# hello" });
     apiMock.commitWorkspace.mockResolvedValue({ ok: true, sha: "c".repeat(40) });
+    apiMock.writeWorkspaceFile.mockResolvedValue({ ok: true, sha: "d".repeat(40) });
+    apiMock.deleteWorkspaceFile.mockResolvedValue({ ok: true, sha: "e".repeat(40) });
   });
 
-  it("lists files and history, opens a file as inert text", async () => {
+  it("lists files and history, opens a file in the attributed editor", async () => {
     render(<WorkspacePanel projectId="proj-1" />);
     expect(await screen.findByRole("button", { name: "Open notes.md" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Show add notes" })).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
     expect(await screen.findByText("# hello")).toBeDefined();
-    // no HTML interpretation — the viewer is a <pre>
-    expect(document.querySelector('[data-testid="workspace-panel"] pre')?.tagName).toBe("PRE");
+    expect(screen.getByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# hello\n");
+    expect(screen.getByText(/Human changes are attributed/)).toBeDefined();
+  });
+
+  it("saves an edited file with attribution", async () => {
+    render(<WorkspacePanel projectId="proj-1" sessionId="ses-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Edit notes.md" }), { target: { value: "# changed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# changed", "edit notes.md", "ses-1"));
   });
 
   it("opens a commit diff against its parent", async () => {

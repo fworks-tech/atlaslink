@@ -373,6 +373,14 @@ export function diffWorkspace(projectId: string, from: string, to: string): Prom
   return fetchJSON<{ ok: boolean; diff: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/diff?${params.toString()}`);
 }
 
+export function writeWorkspaceFile(projectId: string, path: string, content: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {
+  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "PUT", body: JSON.stringify({ path, content, message, ...(sessionId ? { sessionId } : {}) }) });
+}
+
+export function deleteWorkspaceFile(projectId: string, path: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {
+  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "DELETE", body: JSON.stringify({ path, message, ...(sessionId ? { sessionId } : {}) }) });
+}
+
 export function commitWorkspace(projectId: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {
   return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/commit`, {
     method: "POST",

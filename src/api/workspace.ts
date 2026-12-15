@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { rmSync } from 'node:fs'
 import type { SessionBackend } from '../session/sessionBackend'
-import { commitAll, diff, ensureWorkspace, listAt, logCommits, readAt, workspacePathFor } from '../workspace'
+import { applySessionWrite, commitAll, diff, ensureWorkspace, isSafeRepoPath, listAt, logCommits, readAt, resolveAllowedRepoPath, workspacePathFor } from '../workspace'
 import { DEFAULT_TENANT_ID } from '../session/migrations'
 import { tenantBackendForRequest } from './tenant'
 import { canReadProject, canWriteProject } from './projectAcl'
@@ -119,6 +120,38 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
       } catch (err) {
         return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace log failed' })
       }
+    }
+  )
+
+  app.put<{ Params: { projectId: string }; Body: { path?: string; content?: string; message?: string; sessionId?: string } }>(
+    '/projects/:projectId/workspace/file',
+    { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'content', 'message'], properties: { path: { type: 'string', minLength: 1, maxLength: 500 }, content: { type: 'string', maxLength: MAX_FILE_BYTES }, message: { type: 'string', minLength: 1, maxLength: 2000 }, sessionId: { type: 'string', minLength: 1, maxLength: 200 } } } } },
+    async (request, reply) => {
+      const ctx = await readableRepo(request, reply)
+      if (!ctx) return reply
+      if (!(await canWriteProject(ctx.backend, request.params.projectId, request.auth?.userId))) return reply.code(403).send({ ok: false, error: 'viewer cannot edit workspace' })
+      if (!isSafeRepoPath(request.body.path ?? '')) return reply.code(400).send({ ok: false, error: 'unsafe file path' })
+      try {
+        const sha = await applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message: request.body.message!, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+        return reply.code(201).send({ ok: true, sha })
+      } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace write failed' }) }
+    }
+  )
+
+  app.delete<{ Params: { projectId: string }; Body: { path?: string; message?: string; sessionId?: string } }>(
+    '/projects/:projectId/workspace/file',
+    { schema: { body: { type: 'object', additionalProperties: false, required: ['path', 'message'], properties: { path: { type: 'string', minLength: 1, maxLength: 500 }, message: { type: 'string', minLength: 1, maxLength: 2000 }, sessionId: { type: 'string', minLength: 1, maxLength: 200 } } } } },
+    async (request, reply) => {
+      const ctx = await readableRepo(request, reply)
+      if (!ctx) return reply
+      if (!(await canWriteProject(ctx.backend, request.params.projectId, request.auth?.userId))) return reply.code(403).send({ ok: false, error: 'viewer cannot edit workspace' })
+      if (!isSafeRepoPath(request.body.path ?? '')) return reply.code(400).send({ ok: false, error: 'unsafe file path' })
+      try {
+        const target = resolveAllowedRepoPath(ctx.repo, request.body.path!)
+        rmSync(target, { force: true })
+        const sha = await commitAll(ctx.repo, { message: request.body.message!, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+        return reply.send({ ok: true, sha })
+      } catch (err) { return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace delete failed' }) }
     }
   )
 
