@@ -29,6 +29,7 @@ import { registerCostRoutes } from './api/cost'
 import { registerProjectRoutes } from './api/projects'
 import { registerAgentRoutes } from './api/agents'
 import { registerWorkspaceRoutes } from './api/workspace'
+import { registerContextRoutes } from './api/context'
 import { registerNotificationRoutes } from './api/notifications'
 import type { MentionDirectory } from './api/notify'
 import { registerRoomRoutes } from './api/room'
@@ -339,6 +340,7 @@ export async function createAppServer(params: {
 
     // --- Phase D workspace REST: same canvas, REST shape for the dashboard ---
     registerWorkspaceRoutes(api, { backend, workspaceRoot: workspaceRootFor(log.dataDir) })
+      registerContextRoutes(api, { backend, dataDir: log.dataDir })
   }, { prefix: '/v1' })
 
   app.setNotFoundHandler((_request, reply) => {

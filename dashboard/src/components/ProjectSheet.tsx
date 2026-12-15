@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button, EmptyState, Sheet } from "@/components/ui";
 import { StatusBadge } from "@/components/StatusBadge";
 import { WorkspacePanel } from "@/components/WorkspacePanel";
+import { ContextPanel } from "@/components/ContextPanel";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { Project, Session } from "@/lib/types";
 
@@ -29,7 +30,7 @@ export function ProjectSheet({
   onAskAtlas: (projectId: string) => void;
   onSelectSession: (sessionId: string) => void;
 }) {
-  const [tab, setTab] = useState<"sessions" | "workspace">("sessions");
+  const [tab, setTab] = useState<"sessions" | "workspace" | "context">("sessions");
 
   if (!project) return null;
 
@@ -51,7 +52,7 @@ export function ProjectSheet({
     >
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-1" role="tablist" aria-label="Project views">
-          {(["sessions", "workspace"] as const).map((option) => (
+          {(["sessions", "workspace", "context"] as const).map((option) => (
             <Button
               key={option}
               size="sm"
@@ -98,11 +99,13 @@ export function ProjectSheet({
             </ul>
           )}
           </div>
-        ) : (
+        ) : tab === "workspace" ? (
           <div role="tabpanel" id="project-panel-workspace" aria-labelledby="project-tab-workspace">
-            <ErrorBoundary>
-              <WorkspacePanel key={project.id} projectId={project.id} />
-            </ErrorBoundary>
+            <ErrorBoundary><WorkspacePanel key={project.id} projectId={project.id} /></ErrorBoundary>
+          </div>
+        ) : (
+          <div role="tabpanel" id="project-panel-context" aria-labelledby="project-tab-context">
+            <ErrorBoundary><ContextPanel key={project.id} projectId={project.id} /></ErrorBoundary>
           </div>
         )}
       </div>
