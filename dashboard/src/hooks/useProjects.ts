@@ -42,7 +42,7 @@ export function useProjects() {
   }, []);
 
   // sessions always live in a project (spec: auth-app-flow §3) — when the
-  // tenant has none, create the default one once so the composer can submit
+  // inbox is missing, create it once so the composer can submit into it
   const ensuredInbox = useRef(false);
 
   // a different account means different projects: drop the old tenant's list
@@ -74,10 +74,10 @@ export function useProjects() {
         const res = await listProjects();
         if (generation !== identityGeneration.current) return;
         setProjects(res.projects);
-        if (res.projects.length > 0) return;
+        if (res.projects.some((p) => p.name === "inbox")) return;
         const created = await createProject({ name: "inbox" });
         if (generation !== identityGeneration.current) return;
-        setProjects([created.project]);
+        setProjects([...res.projects, created.project]);
       };
       const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
       if (locks?.request) {

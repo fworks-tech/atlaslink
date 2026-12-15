@@ -38,7 +38,7 @@ export function SessionComposer({
   const [prompt, setPrompt] = useState("");
   // the inbox is every workspace's default landing spot, so the first ask needs
   // no project decision — the Options summary still shows where it will land
-  const fallbackProjectId = projects.find((p) => p.name === "inbox")?.id ?? projects[0]?.id ?? "";
+  const fallbackProjectId = projects.find((p) => p.name === "inbox")?.id ?? "";
   const [projectId, setProjectId] = useState<string>(defaultProjectId ?? fallbackProjectId);
   // a project picked elsewhere (project sheet) preselects during render, the
   // same adjust-state pattern the room uses, so no effect round-trip is needed

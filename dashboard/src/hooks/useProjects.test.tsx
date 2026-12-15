@@ -101,6 +101,26 @@ describe("useProjects", () => {
     expect(result.current.error).toBeNull();
   });
 
+  it("creates the inbox when other projects exist but the inbox is missing", async () => {
+    const alpha = { id: "proj-alpha", name: "alpha", createdAt: new Date().toISOString() };
+    const inbox = { id: "proj-inbox", name: "inbox", createdAt: new Date().toISOString() };
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] })) // mount listing
+      .mockResolvedValueOnce(json({ ok: true, projects: [alpha] })) // ensure listing
+      .mockResolvedValueOnce(json({ ok: true, project: inbox })) as never;
+
+    const { result } = renderHook(() => useProjects());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.ensureInbox();
+    });
+    expect(result.current.projects).toEqual([alpha, inbox]);
+  });
+
   it("provisions the inbox once for concurrent callers", async () => {
     const inbox = { id: "proj-inbox", name: "inbox", createdAt: new Date().toISOString() };
     const json = (body: unknown) =>

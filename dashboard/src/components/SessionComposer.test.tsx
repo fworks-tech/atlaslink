@@ -135,6 +135,14 @@ describe("SessionComposer project requirement", () => {
     expect(submit).not.toBeDisabled();
   });
 
+  it("never preselects an unrelated project when no inbox exists", async () => {
+    const projects = [{ id: "proj-1", name: "alpha", createdAt: new Date().toISOString() }];
+    render(<SessionComposer projects={projects} onCreateSession={vi.fn()} />);
+    const select = screen.getByLabelText("project") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(screen.getByRole("button", { name: /ask atlas/i })).toBeDisabled();
+  });
+
   it("submits the selected projectId", async () => {
     const projects = [{ id: "proj-9", name: "gamma", createdAt: new Date().toISOString() }];
     render(<SessionComposer projects={projects} onCreateSession={vi.fn()} />);
