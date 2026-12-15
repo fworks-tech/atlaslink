@@ -137,6 +137,15 @@ describe("roomChain", () => {
     expect(agent?.badge).toEqual({ label: "done", tone: "ok" });
   });
 
+  it("shows a queued member with no turn yet as idle, not done", () => {
+    const chain = roomChain(
+      session({ status: "queued", task: { member: "the-builder", prompt: "build it" }, interaction: [] }),
+      [],
+    );
+    const agent = chain.nodes.find((n) => n.kind === "agent");
+    expect(agent?.badge).toEqual({ label: "idle", tone: "muted" });
+  });
+
   it("ends on a result node once the session is terminal", () => {
     const chain = roomChain(session({ status: "succeeded" }), [ev("run.started", { member: "the-fixer" })]);
     expect(chain.nodes.at(-1)).toMatchObject({ kind: "result", title: "result" });

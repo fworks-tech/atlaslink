@@ -20,11 +20,21 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState(false);
   // a late profile load must not overwrite what the reader already typed
   const nameEdited = useRef(false);
+  // the edited guard is scoped to one account: another account signing in
+  // must not inherit this account's draft (saving it would write to them)
+  const draftUserId = useRef<string | null>(null);
+  // advanced on every keystroke so a save only clears the edited flag when
+  // no newer draft appeared while the request was in flight
+  const nameRevision = useRef(0);
 
   useEffect(() => {
     if (!session) return;
     let cancelled = false;
     const forUserId = session.userId;
+    if (draftUserId.current !== forUserId) {
+      draftUserId.current = forUserId;
+      nameEdited.current = false;
+    }
     void Promise.all([getProfile(), getAgents()]).then(([profile, catalog]) => {
       if (cancelled || loadAuth()?.userId !== forUserId) return;
       setEmail(profile.user.email);
@@ -40,7 +50,12 @@ export default function SettingsPage() {
     e.preventDefault();
     if (!name.trim()) { setError("Enter a display name."); return; }
     setBusy(true); setError(null); setStatus(null);
-    try { await updateProfile(name.trim()); nameEdited.current = false; setStatus("Profile saved. Your name will appear in rooms and mentions."); }
+    const submittedRevision = nameRevision.current;
+    try {
+      await updateProfile(name.trim());
+      if (nameRevision.current === submittedRevision) nameEdited.current = false;
+      setStatus("Profile saved. Your name will appear in rooms and mentions.");
+    }
     catch (err) { setError(err instanceof Error ? err.message : "Could not save profile."); }
     finally { setBusy(false); }
   }
@@ -58,7 +73,7 @@ export default function SettingsPage() {
         <section className="rounded-panel border border-line bg-surface/80 p-5 shadow-card">
           <div className="mb-5"><h2 className="text-base font-semibold text-foreground">Profile</h2><p className="mt-1 text-sm text-muted">This is how humans see you in the room and in @mentions.</p></div>
           <form onSubmit={save} className="space-y-4">
-            <Field label="Display name" value={name} maxLength={80} onChange={(e) => { nameEdited.current = true; setName(e.target.value); }} autoComplete="nickname" />
+            <Field label="Display name" value={name} maxLength={80} onChange={(e) => { nameEdited.current = true; nameRevision.current += 1; setName(e.target.value); }} autoComplete="nickname" />
             <Field label="Email" value={email} readOnly hint="Email changes are intentionally not part of this surface." />
             <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save profile"}</Button>
           </form>

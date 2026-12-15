@@ -309,21 +309,22 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
   if (!session) return { nodes, links };
 
   const names = agentNames(session, events);
-  // a member is working only while the session is live and it has not yet
-  // produced its turn — position in the list says nothing about activity,
-  // and a terminal session has no active work beside its result node
-  const isWorking = (name: string): boolean =>
-    !TERMINAL.has(session.status) &&
-    (session.status === "running" || session.status === "awaiting_input") &&
-    !(session.interaction ?? []).some((t) => t.member === name && t.role === "member");
+  // same derivation as the participant list: done only once the member has
+  // actually produced its turn; a queued member that has not started is
+  // idle, not done, and a terminal session shows no working badge
+  const live = session.status === "running" || session.status === "awaiting_input";
   for (const name of names) {
-    const working = isWorking(name);
+    const hasTurn = (session.interaction ?? []).some((t) => t.member === name && t.role === "member");
     nodes.push({
       id: `agent-${name}`,
       kind: "agent",
       title: name,
       subtitle: agentSubtitle(name),
-      badge: working ? { label: "working", tone: "accent" } : { label: "done", tone: "ok" },
+      badge: hasTurn
+        ? { label: "done", tone: "ok" }
+        : live
+          ? { label: "working", tone: "accent" }
+          : { label: "idle", tone: "muted" },
     });
     links.push(nodes.length === 1 ? "delegates" : "resumes");
   }

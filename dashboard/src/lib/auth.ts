@@ -40,8 +40,11 @@ export function loadAuth(): AuthSession | null {
     cachedSession = isAuthSession(parsed) ? parsed : null;
     return cachedSession;
   } catch {
-    // malformed stored data must not leave the previous session readable
+    // malformed stored data must not leave the previous session readable;
+    // drop the raw cache too or the next good read keeps returning the
+    // cached null for a value that is actually valid again
     cachedSession = null;
+    cachedRaw = undefined;
     return null;
   }
 }

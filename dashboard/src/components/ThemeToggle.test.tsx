@@ -46,6 +46,27 @@ describe("ThemeToggle", () => {
     fireEvent.click(button);
     expect(button.getAttribute("aria-pressed")).toBe("true");
   });
+
+  // last in this file: a failed persistence write makes the in-memory
+  // theme authoritative for the rest of the module's lifetime, by design
+  it("keeps the chosen theme when persisting it fails", () => {
+    window.localStorage.setItem("atlaslink:ui:theme", JSON.stringify("dark"));
+    const { unmount } = render(<ThemeToggle />);
+    const first = screen.getByRole("button", { name: "Toggle theme" });
+    expect(first.getAttribute("title")).toBe("theme: dark");
+    // a blocked store: the write throws (uiPrefs swallows it), storage
+    // keeps the old value, but the applied theme must stay authoritative
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    fireEvent.click(first);
+    setItem.mockRestore();
+    expect(first.getAttribute("title")).toBe("theme: light");
+    expect(JSON.parse(window.localStorage.getItem("atlaslink:ui:theme")!)).toBe("dark");
+    unmount();
+    render(<ThemeToggle />);
+    expect(screen.getByRole("button", { name: "Toggle theme" }).getAttribute("title")).toBe("theme: light");
+  });
 });
 
 describe("applyTheme", () => {

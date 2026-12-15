@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { OnboardingTour } from "./OnboardingTour";
 
 const searchParamsMock = vi.fn(() => new URLSearchParams(""));
@@ -68,6 +68,17 @@ describe("OnboardingTour", () => {
     await screen.findByTestId("tour-card");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("tour-card")).toBeNull();
+  });
+
+  it("keeps the card inside the viewport when the anchor scrolls above it", async () => {
+    mountTargets(["composer"]);
+    const anchor = document.querySelector('[data-tour="composer"]') as HTMLElement;
+    anchor.getBoundingClientRect = () =>
+      ({ top: -200, height: 100, width: 120, left: 0, bottom: -100, right: 120, x: 0, y: -200, toJSON: () => ({}) }) as DOMRect;
+    render(<OnboardingTour />);
+    const card = await screen.findByTestId("tour-card");
+    // the anchor rectangle lands on the next animation frame
+    await waitFor(() => expect(card.style.top).toBe("16px"));
   });
 
   it("renders nothing when no anchor is on screen", async () => {

@@ -19,6 +19,10 @@ export function resolveInitialTheme(): Theme {
 // one shared theme for every control (header, menu, account, settings):
 // independent local state left the other controls stale after a toggle
 let currentTheme: Theme | null = null;
+// once this tab has chosen, the in-memory selection is authoritative: a
+// failed persistence write must not resurrect the stale stored value and
+// leave the controls reporting a theme the page is not showing
+let themeAuthoritative = false;
 const themeListeners = new Set<() => void>();
 
 function subscribeTheme(listener: () => void): () => void {
@@ -29,9 +33,11 @@ function subscribeTheme(listener: () => void): () => void {
 }
 
 function readTheme(): Theme {
-  // a stored choice made outside this store (another mount/session) wins
-  const stored = loadTheme();
-  if (stored) currentTheme = stored;
+  if (!themeAuthoritative) {
+    // a stored choice made outside this store (another mount/session) wins
+    const stored = loadTheme();
+    if (stored) currentTheme = stored;
+  }
   if (currentTheme === null) currentTheme = resolveInitialTheme();
   return currentTheme;
 }
@@ -39,6 +45,10 @@ function readTheme(): Theme {
 function writeTheme(next: Theme): void {
   currentTheme = next;
   saveTheme(next);
+  // the in-memory choice wins only when persistence did not take it —
+  // otherwise a stale stored value would resurrect on the next read and
+  // leave the controls reporting a theme the page is not showing
+  themeAuthoritative = loadTheme() !== next;
   applyTheme(next);
   themeListeners.forEach((listener) => listener());
 }

@@ -180,7 +180,7 @@ export function OnboardingTour({ onOpenChange, screenKey }: { onOpenChange?: (op
   if (!open || !step) return null;
 
   const last = index === steps.length - 1;
-  const cardTop = rect ? Math.min(rect.top + rect.height + 12, Math.max(16, window.innerHeight - 220)) : 120;
+  const cardTop = rect ? Math.max(16, Math.min(rect.top + rect.height + 12, Math.max(16, window.innerHeight - 220))) : 120;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-[60]" role="dialog" aria-modal="false" aria-label="Tour">
