@@ -209,6 +209,14 @@ export const sqliteMigrations: Migration[] = [
     down: `DROP TABLE notifications;`,
   },
   {
+    version: 11,
+    name: 'user_profiles',
+    up: `
+      ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT '';
+    `,
+    down: `ALTER TABLE users DROP COLUMN display_name;`,
+  },
+  {
     version: 10,
     name: 'agents',
     up: `

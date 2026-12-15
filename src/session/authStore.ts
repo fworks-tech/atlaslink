@@ -18,6 +18,7 @@ function scryptAsync(password: string, salt: Buffer, keylen: number): Promise<Bu
 export interface UserRow {
   id: string
   email: string
+  display_name: string
   password_hash: string
   tenant_id: string
   created_at: Date
@@ -27,6 +28,7 @@ export interface UserRow {
 export interface MemberDirectoryEntry {
   id: string
   email: string
+  display_name: string
   tenant_id: string
   created_at: Date
   updated_at: Date
@@ -47,6 +49,11 @@ export interface NewUser {
   email: string
   passwordHash: string
   tenantId: string
+  displayName?: string
+}
+
+export interface UserProfilePatch {
+  displayName: string
 }
 
 export interface NewApiKey {
@@ -69,13 +76,14 @@ export class AuthStore {
   async createUser(user: NewUser): Promise<UserRow> {
     const now = new Date()
     await this.db.query(
-      `INSERT INTO users (id, email, password_hash, tenant_id, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [user.id, user.email, user.passwordHash, user.tenantId, now, now]
+      `INSERT INTO users (id, email, display_name, password_hash, tenant_id, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [user.id, user.email, user.displayName ?? '', user.passwordHash, user.tenantId, now, now]
     )
     return {
       id: user.id,
       email: user.email,
+      display_name: user.displayName ?? '',
       password_hash: user.passwordHash,
       tenant_id: user.tenantId,
       created_at: now,
@@ -85,7 +93,7 @@ export class AuthStore {
 
   async findUserByEmail(email: string): Promise<UserRow | null> {
     const { rows } = await this.db.query<UserRow>(
-      `SELECT id, email, password_hash, tenant_id, created_at, updated_at
+      `SELECT id, email, display_name, password_hash, tenant_id, created_at, updated_at
        FROM users WHERE LOWER(email) = LOWER($1)`,
       [email]
     )
@@ -94,16 +102,26 @@ export class AuthStore {
 
   async findUserById(id: string): Promise<UserRow | null> {
     const { rows } = await this.db.query<UserRow>(
-      `SELECT id, email, password_hash, tenant_id, created_at, updated_at
+      `SELECT id, email, display_name, password_hash, tenant_id, created_at, updated_at
        FROM users WHERE id = $1`,
       [id]
     )
     return rows[0] ?? null
   }
 
+  async updateProfile(userId: string, patch: UserProfilePatch): Promise<UserRow | null> {
+    const now = new Date()
+    const { rows } = await this.db.query<UserRow>(
+      `UPDATE users SET display_name = $1, updated_at = $2 WHERE id = $3
+       RETURNING id, email, display_name, password_hash, tenant_id, created_at, updated_at`,
+      [patch.displayName, now, userId]
+    )
+    return rows[0] ?? null
+  }
+
   async listUsersByTenant(tenantId: string): Promise<MemberDirectoryEntry[]> {
     const { rows } = await this.db.query<MemberDirectoryEntry>(
-      `SELECT id, email, tenant_id, created_at, updated_at
+      `SELECT id, email, display_name, tenant_id, created_at, updated_at
        FROM users WHERE tenant_id = $1 ORDER BY email ASC`,
       [tenantId]
     )

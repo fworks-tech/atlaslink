@@ -101,13 +101,13 @@ export default function Header() {
               <button
                 type="button"
                 onClick={() => setAccountOpen(true)}
-                title={session.email}
+                title={session.displayName || session.email}
                 className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-line bg-raised/60 pl-1 pr-2.5 text-xs text-foreground transition-colors hover:border-accent/40 sm:min-h-0 sm:py-1"
               >
                 <span aria-hidden="true" className="grid h-6 w-6 place-items-center rounded-full bg-accent/15 text-[11px] font-semibold text-accent">
-                  {initial(session.email)}
+                  {initial(session.displayName || session.email)}
                 </span>
-                <span className="hidden max-w-[140px] truncate sm:inline">{session.email}</span>
+                <span className="hidden max-w-[140px] truncate sm:inline">{session.displayName || session.email}</span>
                 <span className="sr-only sm:hidden">Account</span>
               </button>
             </>
@@ -189,6 +189,13 @@ export default function Header() {
             You are signed in as <span className="text-foreground">{session?.email}</span>. Sessions you start are visible to
             everyone in this workspace.
           </p>
+          <Link
+            href="/settings"
+            onClick={() => setAccountOpen(false)}
+            className="block rounded-md border border-line bg-raised/60 px-3 py-2.5 text-foreground transition-colors hover:border-accent/40"
+          >
+            Profile &amp; settings
+          </Link>
           <Link
             href="/cost"
             onClick={() => setAccountOpen(false)}

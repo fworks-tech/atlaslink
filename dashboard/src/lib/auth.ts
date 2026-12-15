@@ -8,9 +8,12 @@ export interface AuthSession {
   jwt: string;
   email: string;
   userId: string;
+  displayName?: string;
 }
 
 const AUTH_KEY = "atlaslink:auth:jwt";
+let cachedRaw: string | null | undefined;
+let cachedSession: AuthSession | null = null;
 
 function isAuthSession(value: unknown): value is AuthSession {
   if (typeof value !== "object" || value === null) return false;
@@ -30,18 +33,24 @@ export function loadAuth(): AuthSession | null {
   if (!isStorageAvailable()) return null;
   try {
     const raw = window.localStorage.getItem(AUTH_KEY);
-    if (raw === null) return null;
+    if (raw === cachedRaw) return cachedSession;
+    cachedRaw = raw;
+    if (raw === null) { cachedSession = null; return cachedSession; }
     const parsed: unknown = JSON.parse(raw);
-    return isAuthSession(parsed) ? parsed : null;
+    cachedSession = isAuthSession(parsed) ? parsed : null;
+    return cachedSession;
   } catch {
     return null;
   }
 }
 
-export function saveAuth(jwt: string, email: string, userId: string): void {
+export function saveAuth(jwt: string, email: string, userId: string, displayName?: string): void {
   if (!isStorageAvailable()) return;
   try {
-    window.localStorage.setItem(AUTH_KEY, JSON.stringify({ jwt, email, userId }));
+    const value = JSON.stringify({ jwt, email, userId, ...(displayName ? { displayName } : {}) });
+    window.localStorage.setItem(AUTH_KEY, value);
+    cachedRaw = value;
+    cachedSession = { jwt, email, userId, ...(displayName ? { displayName } : {}) };
     notify();
   } catch {
     // a blocked store must not break the login flow — the session just won't persist
@@ -52,6 +61,8 @@ export function clearAuth(): void {
   if (!isStorageAvailable()) return;
   try {
     window.localStorage.removeItem(AUTH_KEY);
+    cachedRaw = null;
+    cachedSession = null;
     notify();
   } catch {
     // same contract as saveAuth: never throw on storage access

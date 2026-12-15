@@ -394,11 +394,11 @@ export function markNotificationRead(id: string): Promise<{ ok: boolean }> {
 export interface AuthResponse {
   ok: boolean;
   token: string;
-  user: { id: string; email: string };
+  user: { id: string; email: string; display_name?: string };
 }
 
 function persistAuth(res: AuthResponse): AuthResponse {
-  saveAuth(res.token, res.user.email, res.user.id);
+  saveAuth(res.token, res.user.email, res.user.id, res.user.display_name);
   return res;
 }
 
@@ -408,4 +408,21 @@ export function registerAccount(email: string, password: string): Promise<AuthRe
 
 export function login(email: string, password: string): Promise<AuthResponse> {
   return fetchJSON<AuthResponse>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }).then(persistAuth);
+}
+
+export interface ProfileResponse {
+  ok: boolean;
+  user: { id: string; email: string; display_name?: string; tenant_id?: string };
+}
+
+export function getProfile(): Promise<ProfileResponse> {
+  return fetchJSON<ProfileResponse>("/auth/me");
+}
+
+export function updateProfile(displayName: string): Promise<ProfileResponse> {
+  return fetchJSON<ProfileResponse>("/auth/me", { method: "PATCH", body: JSON.stringify({ displayName }) }).then((response) => {
+    const current = loadAuth();
+    if (current) saveAuth(current.jwt, current.email, current.userId, response.user.display_name);
+    return response;
+  });
 }

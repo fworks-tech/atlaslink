@@ -126,7 +126,7 @@ export function registerAuthRoutes(
       return reply.code(201).send({
         ok: true,
         token,
-        user: { id: user.id, email: user.email, tenant_id: user.tenant_id },
+        user: { id: user.id, email: user.email, display_name: user.display_name, tenant_id: user.tenant_id },
       })
     }
   )
@@ -169,7 +169,7 @@ export function registerAuthRoutes(
       return reply.send({
         ok: true,
         token,
-        user: { id: user.id, email: user.email, tenant_id: user.tenant_id },
+        user: { id: user.id, email: user.email, display_name: user.display_name, tenant_id: user.tenant_id },
       })
     }
   )
@@ -280,8 +280,31 @@ export function registerAuthKeyRoutes(
 
       return reply.send({
         ok: true,
-        user: { id: user.id, email: user.email, tenant_id: user.tenant_id },
+        user: { id: user.id, email: user.email, display_name: user.display_name, tenant_id: user.tenant_id },
       })
+    }
+  )
+
+  app.patch<{ Body: { displayName?: string } }>(
+    '/auth/me',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['displayName'],
+          properties: { displayName: { type: 'string', minLength: 1, maxLength: 80 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const auth = request.auth
+      if (!auth) return reply.code(401).send({ ok: false, error: 'unauthorized' })
+      const displayName = request.body.displayName?.trim()
+      if (!displayName) return reply.code(400).send({ ok: false, error: 'display name is required' })
+      const user = await authStore.updateProfile(auth.userId, { displayName })
+      if (!user) return reply.code(404).send({ ok: false, error: 'user not found' })
+      return reply.send({ ok: true, user: { id: user.id, email: user.email, display_name: user.display_name, tenant_id: user.tenant_id } })
     }
   )
 
@@ -321,7 +344,7 @@ export function registerAuthKeyRoutes(
         members: users.map((u) => ({
           id: u.id,
           email: u.email,
-          displayName: u.email.split('@')[0] ?? u.email,
+          displayName: u.display_name || u.email.split('@')[0] || u.email,
         })),
       })
     }
