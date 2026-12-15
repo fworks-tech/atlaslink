@@ -37,6 +37,11 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   }, [editor]);
   const openSeq = useRef(0);
   const [loadingFile, setLoadingFile] = useState(false);
+  // successful mutations bump the affected path's generation, so a read
+  // started before the mutation cannot restore its stale snapshot after
+  const mutationGen = useRef(new Map<string, number>());
+  const selectedRef = useRef(selectedFile);
+  useEffect(() => { selectedRef.current = selectedFile; }, [selectedFile]);
   const [diff, setDiff] = useState<string | null>(null);
   const [diffTitle, setDiffTitle] = useState("");
   const [message, setMessage] = useState("");
@@ -70,17 +75,20 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
 
   const openFile = async (path: string): Promise<void> => {
     const seq = ++openSeq.current;
+    const gen = mutationGen.current.get(path) ?? 0;
     setSelectedFile(path);
     setEditor(null);
     setDiff(null);
     setLoadingFile(true);
+    const stale = () => seq !== openSeq.current || (mutationGen.current.get(path) ?? 0) !== gen;
     try {
       const res = await readWorkspaceFile(projectId, path);
-      // a slower earlier read must not land on the file selected after it
-      if (seq !== openSeq.current) return;
+      // a slower earlier read must not land on the file selected after it,
+      // nor restore a snapshot taken before a mutation of the same file
+      if (stale()) return;
       setEditor({ path, content: res.content });
     } catch (err) {
-      if (seq !== openSeq.current) return;
+      if (stale()) return;
       setError(err instanceof Error ? err.message : "cannot read file");
     } finally {
       if (seq === openSeq.current) setLoadingFile(false);
@@ -113,6 +121,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     setBusy(true); setError(null);
     try {
       await writeWorkspaceFile(projectId, target.path, target.content, `edit ${target.path}`, sessionId);
+      mutationGen.current.set(target.path, (mutationGen.current.get(target.path) ?? 0) + 1);
       await refresh();
     }
     catch (err) { setError(err instanceof Error ? err.message : "file save failed"); }
@@ -125,10 +134,10 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     setBusy(true); setError(null);
     try {
       await deleteWorkspaceFile(projectId, target.path, `remove ${target.path}`, sessionId);
+      mutationGen.current.set(target.path, (mutationGen.current.get(target.path) ?? 0) + 1);
       // only clear the editor when it still shows the removed file — the
       // reader may have opened another file while the delete was in flight
-      if (editorRef.current?.path === target.path) {
-        openSeq.current += 1;
+      if (editorRef.current?.path === target.path || selectedRef.current === target.path) {
         setEditor(null);
         setSelectedFile(null);
         setLoadingFile(false);

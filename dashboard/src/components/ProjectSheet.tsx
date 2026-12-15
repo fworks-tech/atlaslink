@@ -31,6 +31,8 @@ export function ProjectSheet({
   onSelectSession: (sessionId: string) => void;
 }) {
   const [tab, setTab] = useState<"sessions" | "workspace" | "context">("sessions");
+  // visited panels stay mounted (hidden) so tab switches preserve drafts
+  const [visited, setVisited] = useState<ReadonlySet<string>>(new Set(["sessions"]));
 
   if (!project) return null;
 
@@ -61,7 +63,7 @@ export function ProjectSheet({
               aria-controls={`project-panel-${option}`}
               aria-selected={tab === option}
               variant={tab === option ? "secondary" : "ghost"}
-              onClick={() => setTab(option)}
+              onClick={() => { setTab(option); setVisited((prev) => (prev.has(option) ? prev : new Set(prev).add(option))); }}
             >
               {option}
             </Button>
@@ -99,15 +101,17 @@ export function ProjectSheet({
             </ul>
           )}
           </div>
-        ) : tab === "workspace" ? (
-          <div role="tabpanel" id="project-panel-workspace" aria-labelledby="project-tab-workspace">
+        ) : null}
+        {visited.has("workspace") ? (
+          <div role="tabpanel" id="project-panel-workspace" aria-labelledby="project-tab-workspace" hidden={tab !== "workspace"}>
             <ErrorBoundary><WorkspacePanel key={project.id} projectId={project.id} /></ErrorBoundary>
           </div>
-        ) : (
-          <div role="tabpanel" id="project-panel-context" aria-labelledby="project-tab-context">
+        ) : null}
+        {visited.has("context") ? (
+          <div role="tabpanel" id="project-panel-context" aria-labelledby="project-tab-context" hidden={tab !== "context"}>
             <ErrorBoundary><ContextPanel key={project.id} projectId={project.id} /></ErrorBoundary>
           </div>
-        )}
+        ) : null}
       </div>
     </Sheet>
   );

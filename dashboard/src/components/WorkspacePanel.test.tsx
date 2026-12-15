@@ -59,6 +59,24 @@ describe("WorkspacePanel", () => {
     await waitFor(() => expect(screen.queryByText(/Loading file/)).toBeNull());
   });
 
+  it("does not restore a pre-delete read after the removal completes", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toBeDefined();
+    let resolveDelete: ((v: unknown) => void) | undefined;
+    let resolveRead: ((v: unknown) => void) | undefined;
+    apiMock.deleteWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveDelete = r; }));
+    apiMock.readWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveRead = r; }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove file" }));
+    // reopen while the delete is pending; this read captures pre-delete content
+    fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
+    resolveDelete?.({ ok: true, sha: "e".repeat(40) });
+    resolveRead?.({ ok: true, content: "# stale\n" });
+    await waitFor(() => expect(apiMock.deleteWorkspaceFile).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit notes.md" })).toBeNull());
+  });
+
   it("saves an edited file with attribution", async () => {
     render(<WorkspacePanel projectId="proj-1" sessionId="ses-1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));

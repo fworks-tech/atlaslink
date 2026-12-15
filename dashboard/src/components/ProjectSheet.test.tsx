@@ -77,4 +77,23 @@ describe("ProjectSheet", () => {
     fireEvent.click(screen.getByRole("tab", { name: "workspace" }));
     expect(screen.getByTestId("workspace-panel").getAttribute("data-project")).toBe("p-1");
   });
+
+  it("keeps visited panels mounted so tab switches preserve their state", () => {
+    render(
+      <ProjectSheet
+        project={project}
+        sessions={[session("ses-1", "review PR")]}
+        onClose={vi.fn()}
+        onAskAtlas={vi.fn()}
+        onSelectSession={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "workspace" }));
+    const panel = screen.getByTestId("workspace-panel");
+    fireEvent.click(screen.getByRole("tab", { name: "sessions" }));
+    expect(screen.getByTestId("workspace-panel")).toBe(panel);
+    expect(panel.closest("[hidden]")).toBeDefined();
+    fireEvent.click(screen.getByRole("tab", { name: "workspace" }));
+    expect(screen.getByTestId("workspace-panel")).toBe(panel);
+  });
 });
