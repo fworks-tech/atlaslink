@@ -2,6 +2,10 @@
  * Dev-only fixture: fills a project with a few sessions across statuses so the
  * project sheet and workspace can be checked against the real daemon.
  *
+ * Offline only: stop the daemon before seeding and restart it afterwards —
+ * a second event-log writer would share the daemon's files but not its
+ * event-ID cursor, duplicating IDs the replay filter then drops.
+ *
  * Run from the repo root: npx tsx scripts/dev/seed-project.ts <projectId> <userId>
  */
 import { resolve } from 'node:path'
@@ -59,8 +63,24 @@ const SPECS: Spec[] = [
   },
 ]
 
+async function assertDaemonOffline(): Promise<void> {
+  const host = process.env.ATLASLINK_HOST ?? '127.0.0.1'
+  const port = process.env.ATLASLINK_PORT ?? '3000'
+  try {
+    await fetch(`http://${host}:${port}/health`, { signal: AbortSignal.timeout(1000) })
+  } catch {
+    return // nothing answering on the daemon port — safe to seed offline
+  }
+  console.error(`daemon answering at ${host}:${port} — stop it, seed, then restart it`)
+  process.exit(1)
+}
+
 async function main(): Promise<void> {
   loadEnvFile(resolve(process.cwd(), '.env'))
+  await assertDaemonOffline()
+  // fixtures include non-terminal sessions: sync persistence stores them
+  // before exit instead of buffering until a terminal event that never comes
+  process.env.ATLASLINK_DURABILITY = 'sync'
   const dataDir = resolve(process.cwd(), process.env.ATLASLINK_DATA_DIR ?? 'data')
   const backend = await createSessionBackend()
   const log = await EventLogStore.open(dataDir)
@@ -121,6 +141,7 @@ async function main(): Promise<void> {
     }
     console.log(`seeded ${spec.id} (${spec.end})`)
   }
+  console.log('done — restart the daemon to pick up the seeded sessions')
 }
 
 main().catch((err: unknown) => {
