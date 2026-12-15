@@ -56,7 +56,7 @@ async function mcpRpc(endpoint: string, headers: Record<string, string>, session
   const nextSession = res.headers.get('mcp-session-id') ?? undefined
   const text = await res.text()
   if (!res.ok) throw new Error(`MCP server responded ${res.status}: ${text.slice(0, 200)}`)
-  const json = (contentType: string) => {
+  const json = () => {
     try { return JSON.parse(text) as Record<string, unknown> } catch { return null }
   }
   if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
@@ -67,7 +67,7 @@ async function mcpRpc(endpoint: string, headers: Record<string, string>, session
     }
     return { data, sessionId: nextSession }
   }
-  return { data: json(res.headers.get('content-type') ?? ''), sessionId: nextSession }
+  return { data: json(), sessionId: nextSession }
 }
 
 async function callMcpTool(server: McpServer, tool: string, args: Record<string, unknown>, secretValue?: string): Promise<unknown> {

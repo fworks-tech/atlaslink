@@ -55,6 +55,8 @@ export async function runSession(params: {
   resume?: { checkpointId: string; reply: string }
   /** Map a custom agent name to its canonical base member before the run. */
   resolveMember?: (memberName: string) => Promise<string>
+  /** Authorized project-memory block appended to the task prompt. */
+  contextSuffix?: string
   createApp?: (params: {
     config: LLMConfig
     projectRoot: string
@@ -157,9 +159,12 @@ export async function runSession(params: {
     const runMember = params.resolveMember ? await params.resolveMember(params.session.task.member) : params.session.task.member
     // settled values, never rejections: the raw promise keeps exactly one
     // consumer (this chain), so the post-abort orphan cannot go unhandled
-    const prompt = params.hostWrites
-      ? `${params.session.task.prompt}\n\n${WORKSPACE_WRITE_PROTOCOL}`
+    const basePrompt = params.contextSuffix
+      ? `${params.session.task.prompt}\n\n${params.contextSuffix}`
       : params.session.task.prompt
+    const prompt = params.hostWrites
+      ? `${basePrompt}\n\n${WORKSPACE_WRITE_PROTOCOL}`
+      : basePrompt
     const run = app.runner
       .runMemberTask(runMember, prompt, config, resume)
       .then(
