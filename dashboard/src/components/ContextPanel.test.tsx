@@ -113,4 +113,33 @@ describe("ContextPanel", () => {
     expect(await screen.findByText("nope")).toBeDefined();
     expect(screen.getByRole("textbox", { name: "Edit memory content" })).toHaveValue("ship on Mondays");
   });
+
+  it("offers a GET-only retry when a post-mutation refresh fails with context loaded", async () => {
+    apiMock.getProjectContext
+      .mockResolvedValueOnce({ ok: true, context: fixture() })
+      .mockRejectedValueOnce(new Error("refresh failed"))
+      .mockResolvedValue({ ok: true, context: fixture({ memories: [{ ...memory, content: "ship on Mondays" }] }) });
+    apiMock.createProjectMemory.mockResolvedValue({ ok: true, memory });
+    render(<ContextPanel projectId="proj-1" />);
+    const input = await screen.findByLabelText("New memory");
+    fireEvent.change(input, { target: { value: "ship on Mondays" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("refresh failed")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("ship on Mondays")).toBeDefined();
+    // the retry repeated only the GET, not the mutation
+    expect(apiMock.createProjectMemory).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables draft fields while a mutation is pending", async () => {
+    let resolveCreate: ((v: unknown) => void) | undefined;
+    apiMock.getProjectContext.mockResolvedValue({ ok: true, context: fixture() });
+    apiMock.createProjectMemory.mockImplementation(() => new Promise((r) => { resolveCreate = r; }));
+    render(<ContextPanel projectId="proj-1" />);
+    const input = await screen.findByLabelText("New memory");
+    fireEvent.change(input, { target: { value: "one" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByLabelText("New memory")).toHaveProperty("disabled", true));
+    resolveCreate?.({ ok: true, memory });
+  });
 });

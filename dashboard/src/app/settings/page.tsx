@@ -26,6 +26,7 @@ export default function SettingsPage() {
   // advanced on every keystroke so a save only clears the edited flag when
   // no newer draft appeared while the request was in flight
   const nameRevision = useRef(0);
+  const [profileUserId, setProfileUserId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!session) return;
@@ -34,9 +35,17 @@ export default function SettingsPage() {
     if (draftUserId.current !== forUserId) {
       draftUserId.current = forUserId;
       nameEdited.current = false;
+      nameRevision.current += 1;
+      setName("");
+      setEmail("");
+      setAgents(null);
+      setStatus(null);
+      setError(null);
+      setProfileUserId(null);
     }
     void Promise.all([getProfile(), getAgents()]).then(([profile, catalog]) => {
       if (cancelled || loadAuth()?.userId !== forUserId) return;
+      setProfileUserId(forUserId);
       setEmail(profile.user.email);
       if (!nameEdited.current) setName(profile.user.display_name || profile.user.email.split("@")[0] || "");
       setAgents(catalog);
@@ -75,7 +84,7 @@ export default function SettingsPage() {
           <form onSubmit={save} className="space-y-4">
             <Field label="Display name" value={name} maxLength={80} onChange={(e) => { nameEdited.current = true; nameRevision.current += 1; setName(e.target.value); }} autoComplete="nickname" />
             <Field label="Email" value={email} readOnly hint="Email changes are intentionally not part of this surface." />
-            <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save profile"}</Button>
+            <Button type="submit" disabled={busy || profileUserId !== session.userId}>{busy ? "Saving…" : "Save profile"}</Button>
           </form>
         </section>
         <aside className="space-y-4">

@@ -51,6 +51,14 @@ describe("WorkspacePanel", () => {
     expect(screen.getByText(/Human changes are attributed/)).toBeDefined();
   });
 
+  it("clears the loading state when a file read fails", async () => {
+    apiMock.readWorkspaceFile.mockRejectedValue(new Error("file too large for inline view"));
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    expect(await screen.findByText(/file too large/)).toBeDefined();
+    await waitFor(() => expect(screen.queryByText(/Loading file/)).toBeNull());
+  });
+
   it("saves an edited file with attribution", async () => {
     render(<WorkspacePanel projectId="proj-1" sessionId="ses-1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
@@ -79,7 +87,6 @@ describe("WorkspacePanel", () => {
     );
     render(<WorkspacePanel projectId="proj-1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open a.txt" }));
-    // no editor (and no Save) exists while the read is pending
     expect(screen.queryByRole("button", { name: "Save file" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open b.txt" }));
     expect(await screen.findByRole("textbox", { name: "Edit b.txt" })).toHaveValue("B content");

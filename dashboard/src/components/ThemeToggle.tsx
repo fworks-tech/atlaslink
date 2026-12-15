@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { IconSun, IconMoonStars } from "@tabler/icons-react";
 import { loadTheme, saveTheme, type Theme } from "@/lib/uiPrefs";
 
@@ -27,19 +27,29 @@ const themeListeners = new Set<() => void>();
 
 function subscribeTheme(listener: () => void): () => void {
   themeListeners.add(listener);
+  const onStorage = () => {
+    if (themeAuthoritative) return;
+    const stored = loadTheme();
+    if (stored && stored !== currentTheme) {
+      currentTheme = stored;
+      applyTheme(stored);
+      themeListeners.forEach((l) => l());
+    }
+  };
+  window.addEventListener("storage", onStorage);
   return () => {
     themeListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
   };
 }
 
+// pure snapshot: no state change or DOM write during render
 function readTheme(): Theme {
   if (!themeAuthoritative) {
-    // a stored choice made outside this store (another mount/session) wins
     const stored = loadTheme();
-    if (stored) currentTheme = stored;
+    if (stored) return stored;
   }
-  if (currentTheme === null) currentTheme = resolveInitialTheme();
-  return currentTheme;
+  return currentTheme ?? resolveInitialTheme();
 }
 
 function writeTheme(next: Theme): void {
@@ -55,6 +65,12 @@ function writeTheme(next: Theme): void {
 
 export default function ThemeToggle({ className }: { className?: string }) {
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => "dark" as Theme);
+
+  // a snapshot can surface an externally stored theme on rerender; apply it
+  // to <html> here so controls never report a theme the page is not showing
+  useEffect(() => {
+    if (document.documentElement.dataset.theme !== theme) applyTheme(theme);
+  }, [theme]);
 
   const toggle = () => {
     writeTheme(theme === "dark" ? "light" : "dark");

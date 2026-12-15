@@ -191,7 +191,7 @@ export function roomParticipants(args: {
     },
   ];
   for (const name of agentNames(session, events)) {
-    const done = (session?.interaction ?? []).some((t) => t.member === name && t.role === "member");
+    const done = memberDone(session, events, name);
     agents.push({
       id: name,
       name,
@@ -204,6 +204,15 @@ export function roomParticipants(args: {
     });
   }
   return { humans, agents };
+}
+
+function memberDone(session: Session | null, events: BridgeEvent[], name: string): boolean {
+  // a successful run's interaction turn may carry no member attribution
+  // (the succeeded producer omits it), so recorded run completion counts too
+  return (
+    (session?.interaction ?? []).some((t) => t.member === name && t.role === "member") ||
+    events.some((e) => e.type === "run.completed" && str(e.member) === name)
+  );
 }
 
 function agentSubtitle(name: string): string | undefined {
@@ -309,12 +318,9 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
   if (!session) return { nodes, links };
 
   const names = agentNames(session, events);
-  // same derivation as the participant list: done only once the member has
-  // actually produced its turn; a queued member that has not started is
-  // idle, not done, and a terminal session shows no working badge
   const live = session.status === "running" || session.status === "awaiting_input";
   for (const name of names) {
-    const hasTurn = (session.interaction ?? []).some((t) => t.member === name && t.role === "member");
+    const hasTurn = memberDone(session, events, name);
     nodes.push({
       id: `agent-${name}`,
       kind: "agent",

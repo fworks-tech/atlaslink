@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BridgeEvent, Session } from "@/lib/types";
 import type { RoomMember } from "@/lib/api";
-import { roomChain, roomChips, roomModel, roomStatus, runSteps, sessionEvents } from "./roomModel";
+import { roomChain, roomChips, roomModel, roomParticipants, roomStatus, runSteps, sessionEvents } from "./roomModel";
 
 function session(over: Partial<Session> = {}): Session {
   return {
@@ -135,6 +135,28 @@ describe("roomChain", () => {
     );
     const agent = chain.nodes.find((n) => n.kind === "agent");
     expect(agent?.badge).toEqual({ label: "done", tone: "ok" });
+  });
+
+  it("shows done from a recorded run completion even without an attributed turn", () => {
+    const chain = roomChain(
+      session({
+        status: "succeeded",
+        task: { member: "the-builder", prompt: "build it" },
+        interaction: [{ role: "member", at: "2026-12-13T07:00:01Z", content: "done" }],
+      }),
+      [ev("run.completed", { member: "the-builder" })],
+    );
+    expect(chain.nodes.find((n) => n.kind === "agent")?.badge).toEqual({ label: "done", tone: "ok" });
+    const { agents } = roomParticipants({
+      session: session({
+        status: "succeeded",
+        task: { member: "the-builder", prompt: "build it" },
+        interaction: [{ role: "member", at: "2026-12-13T07:00:01Z", content: "done" }],
+      }),
+      events: [ev("run.completed", { member: "the-builder" })],
+      members: [],
+    });
+    expect(agents.find((a) => a.name === "the-builder")?.badge).toEqual({ label: "done", tone: "ok" });
   });
 
   it("shows a queued member with no turn yet as idle, not done", () => {

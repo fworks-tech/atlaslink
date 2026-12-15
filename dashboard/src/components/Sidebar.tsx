@@ -61,7 +61,6 @@ export function Sidebar({
   projects: Project[];
   projectsLoading: boolean;
   projectsError: string | null;
-  // inbox provisioning failures surface beside the (still visible) list
   inboxError?: string | null;
   onRetryInbox?: () => void;
   onCreateProject: (name: string) => Promise<Project | null>;

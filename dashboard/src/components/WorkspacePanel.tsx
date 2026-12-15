@@ -36,6 +36,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     editorRef.current = editor;
   }, [editor]);
   const openSeq = useRef(0);
+  const [loadingFile, setLoadingFile] = useState(false);
   const [diff, setDiff] = useState<string | null>(null);
   const [diffTitle, setDiffTitle] = useState("");
   const [message, setMessage] = useState("");
@@ -72,6 +73,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     setSelectedFile(path);
     setEditor(null);
     setDiff(null);
+    setLoadingFile(true);
     try {
       const res = await readWorkspaceFile(projectId, path);
       // a slower earlier read must not land on the file selected after it
@@ -80,6 +82,8 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     } catch (err) {
       if (seq !== openSeq.current) return;
       setError(err instanceof Error ? err.message : "cannot read file");
+    } finally {
+      if (seq === openSeq.current) setLoadingFile(false);
     }
   };
 
@@ -89,6 +93,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     openSeq.current += 1;
     setSelectedFile(null);
     setEditor(null);
+    setLoadingFile(false);
     const parent = commits[index + 1]?.sha ?? EMPTY_TREE;
     setDiffTitle(`${parent.slice(0, 8)}…${commit.sha.slice(0, 8)} ${commit.message}`);
     try {
@@ -126,6 +131,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
         openSeq.current += 1;
         setEditor(null);
         setSelectedFile(null);
+        setLoadingFile(false);
       }
       await refresh();
     }
@@ -206,7 +212,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
               body="Pick a file to edit it here, or a commit to see the diff against its parent."
             />
           ) : null}
-          {selectedFile && !editor && diff === null ? (
+          {loadingFile && !editor ? (
             <p className="text-sm text-muted" role="status">Loading file…</p>
           ) : null}
           {diff !== null && (
