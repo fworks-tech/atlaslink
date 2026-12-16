@@ -89,6 +89,25 @@ and future tool drift.
   one-shot CLI therefore starts without the caller's repository context; tasks
   that need files must run through a project-bound daemon session.
 
+## Addendum (2026-12-15): host-mediated MCP and project memories
+
+Two clarifications the original decision did not cover:
+
+- **MCP:** child-process MCP servers and agent-run MCP tool exposure stay
+  disabled (`mcpServers` remains stripped by the sandbox). What is enabled
+  is *host-mediated HTTP* MCP: `POST /projects/:id/mcp-invocations` performs
+  the JSON-RPC `tools/call` server-side with server/tool enabled state and
+  per-agent allowlists enforced at call time, and writes the audit record
+  server-side (ADR-016). No MCP capability reaches the model.
+- **Project memories** live in the per-project context store
+  (`<dataDir>/project-context/<tenant>/<project>.json`), not in the git
+  workspace. At session preparation, memories whose `access` allows the
+  member (custom or base) are injected into the prompt as a marked
+  reference block — information, not instructions — and their use is
+  recorded. This corrects the earlier line "project memory/decisions/
+  provenance stay in the workspace": those stay in git history via the
+  workspace; memory *context* lives in the store.
+
 ## References
 
 - Issue #421

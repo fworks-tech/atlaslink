@@ -67,7 +67,7 @@ export async function prepareSessionRoot(params: {
   return root
 }
 
-/** API sessions have no OS sandbox, so skill scripts and MCP child processes stay off. */
+/** API sessions have no OS sandbox, so skill scripts and MCP child processes stay off. Host-mediated HTTP MCP lives only in the REST invocation route (ADR-014 addendum, ADR-016). */
 export function sandboxSessionConfig(config: LLMConfig): LLMConfig {
   return {
     ...config,

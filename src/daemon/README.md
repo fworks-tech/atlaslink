@@ -9,7 +9,7 @@ the registry.
 | File | Responsibility |
 |------|----------------|
 | `contextFactory.ts` | `validateConfig` (fails fast at boot when a provider key is missing) and `createContext` — an `ApplicationContext` built **lazily per run**, because `ApplicationContext.create` connects the vector store and touches the LLM (pattern re-index). |
-| `runTask.ts` | `runSession`: creates the context, subscribes to the run's `RunEventBus`, invokes the member, and finalizes the session from the real outcome (`runMemberTask` throws on failure, so status is never guessed). Injectable `createApp` keeps it hermetic in tests. |
+| `runTask.ts` | `runSession`: creates the context, subscribes to the run's `RunEventBus`, invokes the member, and finalizes the session from the real outcome (`runMemberTask` throws on failure, so status is never guessed). Injectable `createApp` keeps it hermetic in tests. Authorized project memories are appended to the prompt by the runner (`contextSuffix`) and their use recorded fire-and-forget; project MCP servers deliberately do not join runs (ADR-014/016). |
 | `sessionSandbox.ts` | Derives the per-session root, writes host-safe runtime config, clones/sanitizes the Agenthood config, and locks the model-facing tool surface to read/explain/ask. |
 
 ## Invariants

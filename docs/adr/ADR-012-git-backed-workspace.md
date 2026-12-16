@@ -44,8 +44,9 @@ A hybrid model — **git owns content, the database owns metadata**:
    event-sourced session log ↔ git history.
 4. **Concurrency:** writes are serialized per workspace with a single-writer
    lock; readers always read a pinned commit or the tip under the lock.
-   `# ponytail: per-workspace lock — per-file optimistic locking if
-   concurrent sessions to one project ever become common`
+   On top of the lock, file reads return the blob sha and PUT/DELETE accept
+   an optional `baseSha` precondition evaluated inside the lock (`''` =
+   must not exist; mismatch → 409, omitted = legacy unconditional write).
 5. **Fixture strategy (M7):** a harness run pins `repo@commit` + the session
    event range; no separate snapshot machinery is ever built.
 
