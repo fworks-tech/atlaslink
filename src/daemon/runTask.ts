@@ -57,6 +57,9 @@ export async function runSession(params: {
   resolveMember?: (memberName: string) => Promise<string>
   /** Authorized project-memory block appended to the task prompt. */
   contextSuffix?: string
+  /** Fires once the prompt has been handed to the runner — the point at
+   * which injected context was actually delivered (never on setup failure). */
+  onPromptDelivered?: () => void
   createApp?: (params: {
     config: LLMConfig
     projectRoot: string
@@ -189,6 +192,7 @@ export async function runSession(params: {
         (res) => ({ aborted: false as const, ok: true as const, res }),
         (err) => ({ aborted: false as const, ok: false as const, err }),
       )
+    params.onPromptDelivered?.()
     const aborted = new Promise<{ aborted: true }>((resolve) => {
       if (controller.signal.aborted) resolve({ aborted: true as const })
       else controller.signal.addEventListener('abort', () => resolve({ aborted: true as const }), { once: true })

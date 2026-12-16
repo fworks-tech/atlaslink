@@ -134,6 +134,33 @@ test('runSession strips injected tails from the redacted run.started text, never
   assert.equal(plain.find((e) => e.type === 'run.started')?.task, 'plan [redacted-token]')
 })
 
+test('runSession fires onPromptDelivered only once the runner receives the prompt', async () => {
+  let delivered = 0
+  const registry = new TaskRegistry()
+  await runSession({
+    registry,
+    session: baseSession(registry),
+    config: {},
+    projectRoot: '/sandbox',
+    createApp: async () => fakeApp(),
+    onPromptDelivered: () => { delivered += 1 },
+  })
+  assert.equal(delivered, 1)
+
+  let failedDelivered = 0
+  const failingRegistry = new TaskRegistry()
+  const failed = await runSession({
+    registry: failingRegistry,
+    session: baseSession(failingRegistry),
+    config: {},
+    projectRoot: '/sandbox',
+    createApp: async () => { throw new Error('context exploded') },
+    onPromptDelivered: () => { failedDelivered += 1 },
+  })
+  assert.equal(failed.status, 'failed')
+  assert.equal(failedDelivered, 0)
+})
+
 test('runSession forwards the isolated root and sandboxed config to the runtime', async () => {
   const registry = new TaskRegistry()
   const app = fakeApp()

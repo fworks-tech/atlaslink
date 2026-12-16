@@ -306,6 +306,7 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
       // processes or agent-run tool exposure); project MCP servers are
       // invoked host-side through the REST route with per-tool allowlists.
       let contextSuffix: string | undefined
+      let onPromptDelivered: (() => void) | undefined
       if (seed?.projectId) {
         const projectContext = await loadContext(dataDir, tenantId, seed.projectId).catch((err) => {
           logger.warn('project context load failed; run continues without memories', { sessionId, projectId: seed.projectId, error: msg(err) })
@@ -336,9 +337,15 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
               contextSuffix = `${header}\n${lines.join('\n')}`
               // A checkpoint-backed resume rebuilds the request from stored
               // messages and discards the new prompt suffix, so counting
-              // those memories as used would lie. Count only delivered runs.
+              // those memories as used would lie. Usage is also recorded
+              // only once the prompt is handed to the runner (never when
+              // context setup fails before delivery).
               if (!(resume && resumeHydrated)) {
-                void recordMemoryUsage(dataDir, tenantId, seed.projectId, included, session.id).catch(() => undefined)
+                const projectId = seed.projectId
+                const ids = [...included]
+                onPromptDelivered = () => {
+                  void recordMemoryUsage(dataDir, tenantId, projectId, ids, session.id).catch(() => undefined)
+                }
               }
             }
           }
@@ -349,6 +356,7 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
         session,
         projectRoot,
         ...(contextSuffix ? { contextSuffix } : {}),
+        ...(onPromptDelivered ? { onPromptDelivered } : {}),
         hostWrites: seed?.projectId !== undefined,
         // custom agents execute as their base member — the persona already
         // rides the stored prompt, so the registry/store keep the custom
