@@ -14,13 +14,13 @@ afterEach(() => {
 });
 
 describe("landing page", () => {
-  it("renders the hero with both CTAs", () => {
+  it("renders the hero with the primary CTA", () => {
     render(<LandingPage />);
     expect(screen.getByText("Ask Atlas.")).toBeDefined();
     expect(screen.getByText("Together, live.")).toBeDefined();
     const open = screen.getByRole("link", { name: "Sign in to open Atlas" });
     expect(open.getAttribute("href")).toBe("/login?next=/atlas");
-    expect(screen.getByRole("link", { name: "My Atlas · sign in" }).getAttribute("href")).toBe("/login?next=/atlas");
+    expect(screen.queryByRole("link", { name: "My Atlas · sign in" })).toBeNull();
   });
 
   it("renders the room band and evidence band — and none of the copied agenthood sections", () => {

@@ -74,12 +74,6 @@ export default function LandingPage() {
                 >
                   Sign in to open Atlas
                 </Link>
-                <Link
-                  href="/login?next=/atlas"
-                  className="inline-block rounded-lg border border-line px-6 py-3 text-sm font-medium text-foreground transition-colors hover:border-accent/40"
-                >
-                  My Atlas · sign in
-                </Link>
               </div>
             </FadeIn>
 
