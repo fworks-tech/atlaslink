@@ -252,6 +252,7 @@ describe("HomeClient auth setup", () => {
     render(<HomeClient />);
     await act(async () => {});
     expect(inboxMock).not.toHaveBeenCalled();
+    expect(routerReplace).toHaveBeenCalledWith("/login?next=/atlas");
   });
 });
 

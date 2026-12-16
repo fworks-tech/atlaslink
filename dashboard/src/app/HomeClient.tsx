@@ -746,6 +746,12 @@ function HomeInner() {
 }
 
 export default function HomeClient() {
+  const router = useRouter();
+  const { session } = useAuth();
+  useEffect(() => {
+    if (!session) router.replace("/login?next=/atlas");
+  }, [router, session]);
+  if (!session) return <div className="mx-auto flex min-h-[60vh] max-w-md items-center justify-center px-6 text-center"><div><p className="text-xs font-medium uppercase tracking-[0.2em] text-accent">Private workspace</p><h1 className="mt-3 text-2xl font-semibold text-foreground">Sign in before entering the room.</h1><p className="mt-3 text-sm leading-6 text-muted">Your projects, sessions and shared context are available after authentication.</p></div></div>;
   return (
     <Suspense fallback={<div className="p-8 text-sm text-muted">Loading…</div>}>
       <HomeInner />

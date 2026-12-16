@@ -117,7 +117,7 @@ export default function Header() {
             </>
           ) : (
             <Link
-              href="/login"
+              href="/login?next=/atlas"
               onClick={() => trackNav("my-atlas")}
               className="inline-flex min-h-[44px] items-center rounded-md border border-transparent bg-accent px-3 py-1.5 text-xs font-medium text-background transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:min-h-0"
             >
