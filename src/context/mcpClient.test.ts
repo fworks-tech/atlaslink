@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
-import { assertSafeMcpEndpoint, callMcpTool } from './mcpClient'
+import { assertSafeMcpEndpoint, callMcpTool, guardedLookup, type LookupFunction } from './mcpClient'
 
 test('assertSafeMcpEndpoint refuses metadata hosts in every spelling, allows loopback', () => {
   for (const bad of [
@@ -17,6 +17,16 @@ test('assertSafeMcpEndpoint refuses metadata hosts in every spelling, allows loo
   }
   assert.equal(assertSafeMcpEndpoint('http://127.0.0.1:8080/mcp').hostname, '127.0.0.1')
   assert.equal(assertSafeMcpEndpoint('https://example.com/mcp').hostname, 'example.com')
+})
+
+test('guardedLookup refuses hostnames resolving to a metadata address, allows loopback', async () => {
+  const fake = (addresses: Array<{ address: string; family: number }>): LookupFunction =>
+    ((_host: string, _opts: unknown, cb: (err: Error | null, addrs: Array<{ address: string; family: number }>) => void) => cb(null, addresses)) as unknown as LookupFunction
+  const run = (lookup: LookupFunction): Promise<{ err: Error | null; address?: string }> =>
+    new Promise((resolve) => lookup('example.com', {}, ((err: Error | null, address?: string) => resolve({ err, address })) as never))
+  assert.match((await run(guardedLookup(fake([{ address: '169.254.169.254', family: 4 }])))).err?.message ?? '', /not allowed/)
+  assert.match((await run(guardedLookup(fake([{ address: '93.184.216.34', family: 4 }, { address: 'fd00:ec2::254', family: 6 }])))).err?.message ?? '', /not allowed/)
+  assert.equal((await run(guardedLookup(fake([{ address: '127.0.0.1', family: 4 }])))).address, '127.0.0.1')
 })
 
 async function withFake(handler: (method: string, id: number) => { status: number; body: string; contentType?: string; sessionHeader?: boolean }, fn: (port: number, methods: string[]) => Promise<void>): Promise<void> {
