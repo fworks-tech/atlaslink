@@ -126,10 +126,26 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     try {
       const saved = await writeWorkspaceFile(projectId, target.path, target.content, `edit ${target.path}`, sessionId, target.sha);
       mutationGen.current.set(target.path, (mutationGen.current.get(target.path) ?? 0) + 1);
-      setEditor((prev) => (prev && prev.path === target.path ? { ...prev, sha: saved.sha } : prev));
+      // the returned blobSha is the next baseSha (the commit sha never is);
+      // if a read replaced the editor mid-save, reload so no stale snapshot stays editable
+      if (editorRef.current?.path === target.path && editorRef.current.content !== target.content) {
+        void openFile(target.path);
+      } else {
+        setEditor((prev) => (prev && prev.path === target.path ? { ...prev, sha: saved.blobSha ?? prev.sha } : prev));
+      }
       await refresh();
     }
-    catch (err) { setError(err instanceof Error ? err.message : "file save failed"); }
+    catch (err) {
+      const message = err instanceof Error ? err.message : "file save failed";
+      setError(message);
+      // 409: refresh the base sha without touching the draft, so a retry can succeed
+      if (message.includes("changed since it was read")) {
+        try {
+          const fresh = await readWorkspaceFile(projectId, target.path);
+          setEditor((prev) => (prev && prev.path === target.path ? { ...prev, sha: fresh.sha } : prev));
+        } catch { /* keep the stale sha; the error is already shown */ }
+      }
+    }
     finally { setBusy(false); }
   };
 
@@ -193,6 +209,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
               <li key={f}>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => void openFile(f)}
                   aria-label={`Open ${f}`}
                   className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-xs hover:bg-line ${selectedFile === f ? "bg-line text-foreground" : "text-muted"}`}
@@ -209,6 +226,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
               <li key={c.sha}>
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => void openCommit(i)}
                   aria-label={`Show ${c.message}`}
                   className="block w-full truncate rounded px-2 py-1 text-left text-xs text-muted hover:bg-line hover:text-foreground"

@@ -205,6 +205,21 @@ test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and rest
     assert.equal(staleDel.status, 409)
     assert.equal(JSON.parse((await getFile('tracked.txt')).body).content, 'v3\n')
 
+    // the PUT response blobSha chains into the next save (regression: commit sha never matches a blob precondition)
+    const chain1 = await put('chain.txt', 'one\n')
+    assert.equal(chain1.status, 201)
+    const chainBlob = JSON.parse(chain1.body).blobSha
+    assert.match(chainBlob, /^[0-9a-f]{40}$/)
+    const chain2 = await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'chain.txt', content: 'two\n', message: 'second write', baseSha: chainBlob }, auth(alice.token))
+    assert.equal(chain2.status, 201, chain2.body)
+    // '' asserts creation: new file passes, existing file conflicts
+    assert.equal((await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'fresh.txt', content: 'new\n', message: 'create fresh', baseSha: '' }, auth(alice.token))).status, 201)
+    assert.equal((await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'fresh.txt', content: 'overwrite\n', message: 'create again', baseSha: '' }, auth(alice.token))).status, 409)
+    // fresh DELETE with the current blob sha removes the file
+    const freshSha = JSON.parse((await getFile('fresh.txt')).body).sha
+    assert.equal((await jsonRequest(srv.port, 'DELETE', fileRoute, { path: 'fresh.txt', message: 'remove fresh', baseSha: freshSha }, auth(alice.token))).status, 200)
+    assert.equal((await getFile('fresh.txt')).status, 404)
+
     // blank commit message / trailer-injecting sessionId fail before removal
     assert.equal((await del('notes.md', { message: ' ' })).status, 400)
     assert.equal((await getFile('notes.md')).status, 200)

@@ -373,8 +373,8 @@ export function diffWorkspace(projectId: string, from: string, to: string): Prom
   return fetchJSON<{ ok: boolean; diff: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/diff?${params.toString()}`);
 }
 
-export function writeWorkspaceFile(projectId: string, path: string, content: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string }> {
-  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "PUT", body: JSON.stringify({ path, content, message, ...(sessionId ? { sessionId } : {}), ...(baseSha !== undefined ? { baseSha } : {}) }) });
+export function writeWorkspaceFile(projectId: string, path: string, content: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string; blobSha?: string | null }> {
+  return fetchJSON<{ ok: boolean; sha: string; blobSha?: string | null }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "PUT", body: JSON.stringify({ path, content, message, ...(sessionId ? { sessionId } : {}), ...(baseSha !== undefined ? { baseSha } : {}) }) });
 }
 
 export function deleteWorkspaceFile(projectId: string, path: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string }> {

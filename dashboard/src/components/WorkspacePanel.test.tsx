@@ -65,34 +65,69 @@ describe("WorkspacePanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
     expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toBeDefined();
     let resolveDelete: ((v: unknown) => void) | undefined;
-    let resolveRead: ((v: unknown) => void) | undefined;
     apiMock.deleteWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveDelete = r; }));
-    apiMock.readWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveRead = r; }));
     fireEvent.click(screen.getByRole("button", { name: "Remove file" }));
-    // reopen while the delete is pending; this read captures pre-delete content
-    fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
+    // navigation is blocked while the delete is pending, so no stale read can land
+    expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", true);
     resolveDelete?.({ ok: true, sha: "e".repeat(40) });
-    resolveRead?.({ ok: true, content: "# stale\n" });
     await waitFor(() => expect(apiMock.deleteWorkspaceFile).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit notes.md" })).toBeNull());
   });
 
-  it("reloads the selected file when Save invalidates its pending read", async () => {
+  it("blocks file navigation while a save is pending", async () => {
     render(<WorkspacePanel projectId="proj-1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
     expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# hello\n");
     let resolveWrite: ((v: unknown) => void) | undefined;
-    let resolveStaleRead: ((v: unknown) => void) | undefined;
     apiMock.writeWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveWrite = r; }));
-    apiMock.readWorkspaceFile
-      .mockImplementationOnce(() => new Promise((r) => { resolveStaleRead = r; }))
-      .mockResolvedValue({ ok: true, content: "# saved\n" });
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
-    // reopen while Save is pending; this read settles after the generation bump
-    fireEvent.click(screen.getByRole("button", { name: "Open notes.md" }));
-    resolveWrite?.({ ok: true, sha: "d".repeat(40) });
-    resolveStaleRead?.({ ok: true, content: "# hello\n" });
-    expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# saved\n");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", true));
+    resolveWrite?.({ ok: true, sha: "d".repeat(40), blobSha: "e".repeat(40) });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", false));
+    expect(screen.getByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# hello\n");
+  });
+
+  it("forwards the read blob sha and chains the returned blobSha into the next save", async () => {
+    apiMock.readWorkspaceFile.mockReset();
+    apiMock.writeWorkspaceFile.mockReset();
+    apiMock.readWorkspaceFile.mockResolvedValue({ ok: true, content: "# hello\n", sha: "a".repeat(40) });
+    apiMock.writeWorkspaceFile
+      .mockResolvedValueOnce({ ok: true, sha: "c".repeat(40), blobSha: "d".repeat(40) })
+      .mockResolvedValue({ ok: true, sha: "e".repeat(40), blobSha: "f".repeat(40) });
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    const editor = await screen.findByRole("textbox", { name: "Edit notes.md" });
+    fireEvent.change(editor, { target: { value: "# v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() =>
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# v2", "edit notes.md", undefined, "a".repeat(40))
+    );
+    fireEvent.change(editor, { target: { value: "# v3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() =>
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# v3", "edit notes.md", undefined, "d".repeat(40))
+    );
+  });
+
+  it("refreshes the base sha after a 409 without touching the draft", async () => {
+    apiMock.readWorkspaceFile.mockReset();
+    apiMock.writeWorkspaceFile.mockReset();
+    apiMock.readWorkspaceFile
+      .mockResolvedValueOnce({ ok: true, content: "# hello\n", sha: "a".repeat(40) })
+      .mockResolvedValue({ ok: true, content: "# someone else\n", sha: "b".repeat(40) });
+    apiMock.writeWorkspaceFile.mockRejectedValueOnce(new Error("file changed since it was read; reload before saving"));
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    const editor = await screen.findByRole("textbox", { name: "Edit notes.md" });
+    fireEvent.change(editor, { target: { value: "# mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    expect(await screen.findByText(/changed since it was read/)).toBeDefined();
+    expect(editor).toHaveValue("# mine");
+    apiMock.writeWorkspaceFile.mockResolvedValue({ ok: true, sha: "c".repeat(40), blobSha: "d".repeat(40) });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() =>
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# mine", "edit notes.md", undefined, "b".repeat(40))
+    );
   });
 
   it("saves an edited file with attribution", async () => {

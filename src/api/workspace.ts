@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { SessionBackend } from '../session/sessionBackend'
-import { applySessionWrite, blobShaAt, commitAll, diff, ensureWorkspace, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, isTrackedAtHead, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
+import { applySessionWrite, blobShaAt, commitAll, diff, ensureWorkspace, headSha, isIgnoredRepoPath, isReservedRepoPath, isSafeRepoPath, isSecretShapedPath, isTrackedAtHead, listAt, logCommits, readAt, resetIndexToHead, withWorkspaceLock, workspacePathFor } from '../workspace'
 import { DEFAULT_TENANT_ID } from '../session/migrations'
 import { tenantBackendForRequest } from './tenant'
 import { canReadProject, canWriteProject } from './projectAcl'
@@ -27,6 +27,14 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
  * editors/owners); human commits carry a `user:` trailer, agent runs the
  * `session:` trailer via commitAll.
  */
+/** Optimistic-concurrency precondition: `baseSha` must match the HEAD blob ('' = file must not exist). Throws a 409-shaped error on mismatch. */
+async function assertBaseSha(repo: string, path: string, baseSha: string | undefined, action: string): Promise<void> {
+  if (baseSha === undefined) return
+  const current = await blobShaAt(repo, 'HEAD', path)
+  const expected = baseSha === '' ? null : baseSha
+  if (current !== expected) throw Object.assign(new Error(`file changed since it was read; reload before ${action}`), { statusCode: 409 })
+}
+
 export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDeps): void {
   async function repoForProject(
     projectId: string,
@@ -85,10 +93,15 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
       if (!ctx) return reply
       if (!request.query.path) return reply.code(400).send({ ok: false, error: 'path is required' })
       try {
-        const content = await readAt(ctx.repo, request.query.commit ?? 'HEAD', request.query.path)
+        // Pin HEAD once so content and blob sha describe the same commit;
+        // two unpinned git calls could pair old content with a new sha and
+        // defeat the baseSha precondition on the next save.
+        const requested = request.query.commit ?? 'HEAD'
+        const pinned = requested === 'HEAD' ? (await headSha(ctx.repo)) ?? 'HEAD' : requested
+        const content = await readAt(ctx.repo, pinned, request.query.path)
         if (content === null) return reply.code(404).send({ ok: false, error: 'unknown file' })
         if (content.length > MAX_FILE_BYTES) return reply.code(413).send({ ok: false, error: 'file too large for inline view' })
-        const sha = await blobShaAt(ctx.repo, request.query.commit ?? 'HEAD', request.query.path)
+        const sha = await blobShaAt(ctx.repo, pinned, request.query.path)
         return reply.send({ ok: true, content, sha })
       } catch (err) {
         return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace read failed' })
@@ -144,14 +157,11 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
         // while returning the deletion's SHA. The lock is reentrant.
         const sha = await withWorkspaceLock(ctx.repo, async () => {
           if (await isIgnoredRepoPath(ctx.repo, request.body.path!)) throw new Error('path is ignored by the workspace')
-          if (request.body.baseSha !== undefined) {
-            const current = await blobShaAt(ctx.repo, 'HEAD', request.body.path!)
-            const expected = request.body.baseSha === '' ? null : request.body.baseSha
-            if (current !== expected) throw Object.assign(new Error('file changed since it was read; reload before saving'), { statusCode: 409 })
-          }
-          return applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+          await assertBaseSha(ctx.repo, request.body.path!, request.body.baseSha, 'saving')
+          const committed = await applySessionWrite(ctx.repo, [{ path: request.body.path!, content: request.body.content ?? '' }], { message, ...(request.body.sessionId ? { sessionId: request.body.sessionId } : {}) })
+          return { committed, blobSha: await blobShaAt(ctx.repo, 'HEAD', request.body.path!) }
         })
-        return reply.code(201).send({ ok: true, sha })
+        return reply.code(201).send({ ok: true, sha: sha.committed, blobSha: sha.blobSha })
       } catch (err) { return reply.code((err as { statusCode?: number }).statusCode ?? 400).send({ ok: false, error: err instanceof Error ? err.message : 'workspace write failed' }) }
     }
   )
@@ -197,11 +207,7 @@ export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDep
           if (stat && !(await isTrackedAtHead(ctx.repo, request.body.path!))) {
             throw new Error(`refusing to delete a file that is not committed: ${JSON.stringify(request.body.path)}`)
           }
-          if (request.body.baseSha !== undefined) {
-            const current = await blobShaAt(ctx.repo, 'HEAD', request.body.path!)
-            const expected = request.body.baseSha === '' ? null : request.body.baseSha
-            if (current !== expected) throw Object.assign(new Error('file changed since it was read; reload before deleting'), { statusCode: 409 })
-          }
+          await assertBaseSha(ctx.repo, request.body.path!, request.body.baseSha, 'deleting')
           const backup = join(tmpdir(), `atlaslink-delete-${randomUUID()}.bak`)
           if (stat) copyFileSync(target, backup)
           const userId = request.auth?.userId
