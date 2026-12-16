@@ -7,7 +7,7 @@ work through tasks together. Built on [Agenthood](https://github.com/fworks-tech
 it brings coordination, live progress, human decisions, and agent activity
 into one session.
 
-**[Try the live demo](https://atlas.flabs.tech) · [Read the docs](docs/architecture/README.md) · [Explore Agenthood](https://github.com/fworks-tech/agenthood)**
+**[Open Atlas](https://atlas.flabs.tech/atlas) · [Read the v3.0 release notes](docs/releases/v3.0.0.md) · [Explore the architecture](docs/architecture/README.md) · [Explore Agenthood](https://github.com/fworks-tech/agenthood)**
 
 [![CI](https://github.com/fworks-tech/atlaslink/actions/workflows/ci.yml/badge.svg)](https://github.com/fworks-tech/atlaslink/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -19,19 +19,24 @@ into one session.
 
 ---
 
+## Atlaslink 3.0
+
+Atlaslink is where humans and AI agents work through a task together. Ask once, watch the room coordinate the work, step in when a decision matters, and leave with a durable session, project workspace and reviewable record.
+
+The v3.0 release brings the room, editable workspace, project memory and MCP controls into one product surface. Start with the [release notes](docs/releases/v3.0.0.md), then [open Atlas](https://atlas.flabs.tech/atlas).
+
 ## What is Atlaslink?
 
 Atlaslink is an experimental shared workspace built on **[Agenthood](https://github.com/fworks-tech/agenthood)**, an agent-team runtime: Agenthood is the core/runtime agents run on; Atlaslink is the shared room where people follow, steer, and decide that work. It turns a black-box pipeline into a live, visual flow you can read, debug, and steer. It also gives you a REST + event surface to drive everything programmatically.
 
-## Features
+## What you can do
 
-- **Live diagram-flow composer**: drag agents onto a canvas, wire them together, and watch the execution unfold in real time. The full DAG renders as a society of nodes: reasoning hexagons, tool parallelograms, diamond decisions, and terminal states.
-- **Real-time event bridge**: every agent decision and action streams to the browser over Server-Sent Events with `Last-Event-ID` resume, gap detection, and 15-second pings.
-- **Human-in-the-loop collaboration**: agents ask single questions via `ask_human`, park the session, and resume from your reply. A per-session WebSocket room lets multiple people observe and steer together.
-- **Task, project & GraphQL APIs**: create, list, cancel, reply to, and steer sessions over a bearer-gated REST surface, plus a federated GraphQL plane (`session`, `task`, `insights`, `files`) behind the same auth. Projects group sessions; the event feed is addressable per session or per project.
-- **Event-sourced sessions**: every state change is appended to a durable event store: embedded SQLite by default, Postgres in production (same SQL on both). Sessions survive deploys and cold starts.
-- **LLM spend by agent and day**: per-session provider and model picks, fast-failed when unknown. Spend is rolled up per agent, per day.
-- **Auth & tenancy**: JWT sessions (7-day expiry), SHA-256-hashed API keys, tenant isolation, fail-closed non-loopback binding, and per-user rate limiting.
+- **Enter the room:** watch asks, delegation, tools, decisions and results as a live flow instead of a black-box queue.
+- **Work together:** reply to human-in-the-loop questions, steer a run, approve a decision or interrupt safely.
+- **Keep the work:** projects group sessions with an editable git-backed workspace, diffs, history and human or agent attribution.
+- **Control context:** project memories are persistent, scoped by agent and tracked when they are used.
+- **Connect tools carefully:** configure MCP servers, control tools per agent and audit invocations through a server-owned path.
+- **Review everything:** durable events, resumable streams and honest failed or cancelled states make the record useful after the run.
 
 ## Tech stack
 
