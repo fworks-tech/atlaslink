@@ -11,6 +11,7 @@
     "tenant:migrate": "tsx src/session/migrateTenants.ts",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
     "test:coverage": "c8 --reporter=text --reporter=lcov node --import tsx --test \"src/**/*.test.ts\"",
+    "test:bench": "node --import tsx --test src/session/deltaChannel.bench.ts",
     "lint": "eslint src --ext .ts --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/git-hooks.mjs",
