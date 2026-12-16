@@ -26,7 +26,7 @@ const collab = [
 ];
 
 const evidence = [
-  { icon: IconEye, label: "Live DAG", desc: "sessions, members, reasoning and tools as one diagram" },
+  { icon: IconEye, label: "Live room", desc: "sessions, members, reasoning and tools as one shared flow" },
   { icon: IconShieldCheck, label: "Human-in-the-loop", desc: "approval gates are part of the protocol, not a plugin" },
   { icon: IconGitFork, label: "Your providers", desc: "per-session provider and model picks, fast-failed if unknown" },
   { icon: IconWallet, label: "Costs by agent and day", desc: "LLM spend rolled up per agent, per day" },
@@ -68,14 +68,12 @@ export default function LandingPage() {
                 .
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-3">
-                {/* TEMP: demo entry parked until the room UI matches the hand-it-to-the-room video — restore the /atlas Link. */}
-                <span
-                  aria-disabled="true"
-                  title="Back soon. The room is catching up with the video."
-                  className="inline-block cursor-not-allowed rounded-lg bg-accent px-6 py-3 text-sm font-semibold text-background opacity-40"
+                <Link
+                  href="/atlas"
+                  className="inline-block rounded-lg bg-accent px-6 py-3 text-sm font-semibold text-background transition-transform hover:-translate-y-0.5"
                 >
                   Open Atlas · live demo
-                </span>
+                </Link>
                 <Link
                   href="/login"
                   className="inline-block rounded-lg border border-line px-6 py-3 text-sm font-medium text-foreground transition-colors hover:border-accent/40"
@@ -151,6 +149,36 @@ export default function LandingPage() {
                 <div className="mt-1 text-xs leading-relaxed text-muted">{f.desc}</div>
               </div>
             ))}
+          </div>
+        </section>
+      </FadeIn>
+
+      <FadeIn>
+        <section className="border-t border-line bg-surface/30">
+          <div className="mx-auto max-w-6xl px-6 py-16">
+            <div className="flex flex-wrap items-end justify-between gap-5">
+              <div>
+                <span className="text-xs uppercase tracking-widest text-gold">Atlaslink 3.0</span>
+                <h2 className="mt-2 text-3xl font-semibold text-foreground" style={{ fontFamily: "var(--font-display)" }}>
+                  The work stays with the project.
+                </h2>
+              </div>
+              <Link href="https://github.com/fworks-tech/atlaslink/blob/main/docs/releases/v3.0.0.md" target="_blank" rel="noopener noreferrer" className="text-sm text-accent underline underline-offset-4">
+                Read the release notes
+              </Link>
+            </div>
+            <div className="mt-8 grid gap-4 md:grid-cols-3">
+              {[
+                ["Room", "A live session where people can read, steer and decide with agents."],
+                ["Workspace", "Files, diffs and history with clear human or session attribution."],
+                ["Context", "Project memory and MCP permissions that stay visible and reviewable."],
+              ].map(([title, body]) => (
+                <div key={title} className="rounded-xl border border-line bg-surface/70 p-5">
+                  <h3 className="font-semibold text-foreground" style={{ fontFamily: "var(--font-display)" }}>{title}</h3>
+                  <p className="mt-2 text-sm leading-relaxed text-muted">{body}</p>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       </FadeIn>
