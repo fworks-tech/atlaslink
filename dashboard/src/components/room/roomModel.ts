@@ -198,10 +198,10 @@ export function roomParticipants(args: {
       initial: initialOf(name),
       kind: "agent",
       detail: agentSubtitle(name),
-      badge: session?.status === "failed"
-        ? { label: "failed", tone: "danger" }
-        : done
-          ? { label: "done", tone: "ok" }
+      badge: done
+        ? { label: "done", tone: "ok" }
+        : session?.status === "failed"
+          ? { label: "failed", tone: "danger" }
           : { label: session?.status === "running" || session?.status === "awaiting_input" ? "working" : "idle", tone: session?.status === "running" || session?.status === "awaiting_input" ? "accent" : "muted" },
     });
   }
@@ -262,17 +262,18 @@ export function runSteps(session: Session | null, events: BridgeEvent[]): RunSte
     (session?.interaction ?? []).some((t, i) => t.role === "user" && i > 0);
   const finished = Boolean(session && TERMINAL.has(session.status));
   const failed = session?.status === "failed";
+  const succeeded = session?.status === "succeeded";
 
-  // steer is an optional step: once the run moved on to review (or finished)
-  // without one, the step is behind us, not the active one. Review is only
-  // reached after the human answered — a parked ask keeps it active.
-  // A failed run reached only what the evidence shows; finishing must not
-  // paint unreached steps green.
+  // steer is an optional step: once the run moved on to review (or finished
+  // successfully) without one, the step is behind us, not the active one.
+  // Review is only reached after the human answered — a parked ask keeps
+  // it active. A failed or cancelled run reached only what the evidence
+  // shows; finishing must not paint unreached steps green.
   const reached: Record<RunStepKey, boolean> = {
     ask: asked,
     delegate: delegated,
-    steer: steered || awaitingNow || replied || (finished && !failed),
-    review: replied || (finished && !failed),
+    steer: steered || awaitingNow || replied || succeeded,
+    review: replied || succeeded,
     result: finished,
   };
   // the active step is the first unreached one; everything before it is done.
@@ -332,10 +333,10 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
       kind: "agent",
       title: name,
       subtitle: agentSubtitle(name),
-      badge: session.status === "failed"
-        ? { label: "failed", tone: "danger" }
-        : hasTurn
-          ? { label: "done", tone: "ok" }
+      badge: hasTurn
+        ? { label: "done", tone: "ok" }
+        : session.status === "failed"
+          ? { label: "failed", tone: "danger" }
           : live
             ? { label: "working", tone: "accent" }
             : { label: "idle", tone: "muted" },
@@ -351,7 +352,7 @@ export function roomChain(session: Session | null, events: BridgeEvent[]): RoomC
       id: "tool",
       kind: "tool",
       title: `tool · ${toolName}`,
-      subtitle: results > 0 ? `${results} match${results === 1 ? "" : "es"}` : "running",
+      subtitle: results > 0 ? `${results} match${results === 1 ? "" : "es"}` : TERMINAL.has(session.status) ? session.status : "running",
       badge: results > 0
         ? { label: "done", tone: "ok" }
         : session.status === "failed"

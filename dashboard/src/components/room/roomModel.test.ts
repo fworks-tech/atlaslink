@@ -80,7 +80,7 @@ describe("runSteps", () => {
 
   it("does not mark Delegate active on a session cancelled before its first run", () => {
     const steps = runSteps(session({ status: "cancelled" }), []);
-    expect(steps.map((s) => s.state)).toEqual(["done", "pending", "done", "done", "done"]);
+    expect(steps.map((s) => s.state)).toEqual(["done", "pending", "pending", "pending", "done"]);
   });
 
   it("closes result on a terminal session", () => {
@@ -178,8 +178,18 @@ describe("roomChain", () => {
     expect(steps.find((s) => s.key === "result")?.state).toBe("failed");
     expect(steps.find((s) => s.key === "review")?.state).not.toBe("done");
     const chain = roomChain(failedSession, [ev("tool.called", { name: "grep" })]);
-    expect(chain.nodes.find((n) => n.kind === "agent")?.badge).toEqual({ label: "failed", tone: "danger" });
+    // the member produced its turn before the failure: done stands, tool reads failed
+    expect(chain.nodes.find((n) => n.kind === "agent")?.badge).toEqual({ label: "done", tone: "ok" });
     expect(chain.nodes.find((n) => n.kind === "tool")?.badge).toEqual({ label: "failed", tone: "danger" });
+    expect(chain.nodes.find((n) => n.kind === "tool")?.subtitle).toBe("failed");
+    expect(steps.map((s) => s.state)).toEqual(["done", "done", "pending", "pending", "failed"]);
+  });
+
+  it("does not paint a cancelled run green either", () => {
+    const steps = runSteps(session({ status: "cancelled" }), []);
+    expect(steps.find((s) => s.key === "steer")?.state).not.toBe("done");
+    expect(steps.find((s) => s.key === "review")?.state).not.toBe("done");
+    expect(steps.find((s) => s.key === "result")?.state).toBe("done");
   });
 
   it("ends on a result node once the session is terminal", () => {

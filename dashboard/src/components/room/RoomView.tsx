@@ -328,9 +328,9 @@ export function RoomView({
             </span>
           </div>
 
-          {session?.status === "failed" && session.error ? (
+          {session?.status === "failed" ? (
             <p role="alert" className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger">
-              This run failed: {session.error}
+              This run failed: {session.error ?? "the agent stopped with an error — see the session record."}
             </p>
           ) : null}
 
