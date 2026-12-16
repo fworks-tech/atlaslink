@@ -65,7 +65,9 @@ export default function LoginPage() {
       if (mode === "login") await login(email.trim(), password);
       else await registerAccount(email.trim(), password);
       // a fresh account lands in the composer with the tour already offered
-      router.replace(mode === "register" ? "/atlas?tour=1" : "/atlas");
+      const next = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("next");
+      const destination = next && next.startsWith("/") ? next : "/atlas";
+      router.replace(mode === "register" ? `${destination}${destination.includes("?") ? "&" : "?"}tour=1` : destination);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
     } finally {

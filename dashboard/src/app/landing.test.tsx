@@ -18,9 +18,9 @@ describe("landing page", () => {
     render(<LandingPage />);
     expect(screen.getByText("Ask Atlas.")).toBeDefined();
     expect(screen.getByText("Together, live.")).toBeDefined();
-    const open = screen.getByText("Open Atlas · live demo");
-    expect(open.closest("a")?.getAttribute("href")).toBe("/atlas");
-    expect(screen.getByRole("link", { name: "My Atlas · sign in" }).getAttribute("href")).toBe("/login");
+    const open = screen.getByRole("link", { name: "Sign in to open Atlas" });
+    expect(open.getAttribute("href")).toBe("/login?next=/atlas");
+    expect(screen.getByRole("link", { name: "My Atlas · sign in" }).getAttribute("href")).toBe("/login?next=/atlas");
   });
 
   it("renders the room band and evidence band — and none of the copied agenthood sections", () => {
@@ -41,7 +41,7 @@ describe("DemoBanner", () => {
   it("shows for anonymous visitors with a login link", () => {
     render(<DemoBanner />);
     expect(screen.getByText(/sign in to access your atlaslink workspace/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /^sign in$/i }).getAttribute("href")).toBe("/login");
+    expect(screen.getByRole("link", { name: /^sign in$/i }).getAttribute("href")).toBe("/login?next=/atlas");
   });
 
   it("hides for authenticated visitors", () => {

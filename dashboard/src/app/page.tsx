@@ -69,13 +69,13 @@ export default function LandingPage() {
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <Link
-                  href="/atlas"
+                  href="/login?next=/atlas"
                   className="inline-block rounded-lg bg-accent px-6 py-3 text-sm font-semibold text-background transition-transform hover:-translate-y-0.5"
                 >
-                  Open Atlas · live demo
+                  Sign in to open Atlas
                 </Link>
                 <Link
-                  href="/login"
+                  href="/login?next=/atlas"
                   className="inline-block rounded-lg border border-line px-6 py-3 text-sm font-medium text-foreground transition-colors hover:border-accent/40"
                 >
                   My Atlas · sign in

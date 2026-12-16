@@ -60,7 +60,7 @@ describe("Header My Atlas / identity", () => {
     seed("/");
     renderHeader();
     const link = screen.getByRole("link", { name: "My Atlas" });
-    expect(link.getAttribute("href")).toBe("/login");
+    expect(link.getAttribute("href")).toBe("/login?next=/atlas");
   });
 
   it("opens the account sheet and signs out from it", async () => {
