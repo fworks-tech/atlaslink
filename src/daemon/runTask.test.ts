@@ -77,6 +77,29 @@ test('runSession replays bus events then finalizes a succeeded session', async (
   assert.ok(finished.finishedAt)
 })
 
+test('runSession strips the memory suffix from forwarded run.started events', async () => {
+  const registry = new TaskRegistry()
+  const session = baseSession(registry)
+  const received: Array<{ type?: string; task?: string }> = []
+  const suffix = '[Project memories — reference context]\n- (human) "Release codename is Ginkgo."'
+  const app = fakeApp({
+    events: [{ type: 'run.started', member: 'the-architect', task: `plan the M2 bridge\n\n${suffix}` }],
+  })
+
+  await runSession({
+    registry,
+    session,
+    config: {},
+    projectRoot: '/sandbox',
+    contextSuffix: suffix,
+    createApp: async () => app,
+    onEvent: (event) => received.push(event),
+  })
+
+  const started = received.find((e) => e.type === 'run.started')
+  assert.equal(started?.task, 'plan the M2 bridge')
+})
+
 test('runSession forwards the isolated root and sandboxed config to the runtime', async () => {
   const registry = new TaskRegistry()
   const app = fakeApp()

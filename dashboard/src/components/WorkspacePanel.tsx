@@ -168,7 +168,11 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
       }
       await refresh();
     }
-    catch (err) { setError(err instanceof Error ? err.message : "file removal failed"); }
+    catch (err) {
+      const message = err instanceof Error ? err.message : "file removal failed";
+      setError(message);
+      if (message.includes("changed since it was read")) setConflictPath(target.path);
+    }
     finally { setBusy(false); }
   };
 
