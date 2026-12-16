@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",
-    "@emotion/react": "^11.14.0",
     "@mantine/core": "^9.9.1",
     "@mantine/hooks": "^9.6.0",
     "@tabler/icons-react": "^3.57.0",
