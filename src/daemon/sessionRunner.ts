@@ -334,7 +334,12 @@ export function createSessionRunner(deps: SessionRunnerDeps): {
             }
             if (included.length > 0) {
               contextSuffix = `${header}\n${lines.join('\n')}`
-              void recordMemoryUsage(dataDir, tenantId, seed.projectId, included, session.id).catch(() => undefined)
+              // A checkpoint-backed resume rebuilds the request from stored
+              // messages and discards the new prompt suffix, so counting
+              // those memories as used would lie. Count only delivered runs.
+              if (!(resume && resumeHydrated)) {
+                void recordMemoryUsage(dataDir, tenantId, seed.projectId, included, session.id).catch(() => undefined)
+              }
             }
           }
         }

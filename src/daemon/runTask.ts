@@ -117,7 +117,10 @@ export async function runSession(params: {
       return typeof path === 'string' ? path : undefined
     }
     const forwardEvent = (event: RunEvent): void => {
-      params.onEvent?.(event)
+      // run.started carries the full prompt (including private project
+      // memories) onto the tenant-wide event stream; downstream listeners
+      // only get the original task text, never the injected suffix.
+      params.onEvent?.(event.type === 'run.started' ? { ...event, task: params.session.task.prompt } : event)
       if (event.type === 'tool.called' && !allowedTools.has(event.name)) {
         app.events.emit({
           type: 'tool.denied',

@@ -104,7 +104,11 @@ Two clarifications the original decision did not cover:
   workspace. At session preparation, memories whose `access` allows the
   member (custom or base) are injected into the prompt as a marked
   reference block — information, not instructions — and their use is
-  recorded. This corrects the earlier line "project memory/decisions/
+  recorded. Checkpoint-backed resumes rebuild the request from stored
+  messages and discard the new prompt suffix, so those runs neither
+  receive the block nor count it as used; the block also never reaches
+  the tenant-wide event stream (`run.started.task` carries only the
+  original task text). This corrects the earlier line "project memory/decisions/
   provenance stay in the workspace": those stay in git history via the
   workspace; memory *context* lives in the store.
 
