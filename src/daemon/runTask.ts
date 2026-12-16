@@ -116,11 +116,26 @@ export async function runSession(params: {
       const path = (value as { path?: unknown } | null)?.path
       return typeof path === 'string' ? path : undefined
     }
+    // run.started carries the full prompt (including private project
+    // memories) onto the tenant-wide event stream. The event text is
+    // already redacted by agenthood, so strip the injected tail from the
+    // REDACTED text instead of substituting the raw stored prompt —
+    // substituting would unmask anything redaction had covered.
+    const stripInjectedTail = (task: string): string => {
+      if (!params.contextSuffix && !params.hostWrites) return task
+      let out = task
+      const markers = [
+        ...(params.contextSuffix ? [`\n\n${params.contextSuffix}`, '\n\n[Project memories — reference context'] : []),
+        ...(params.hostWrites ? [`\n\n${WORKSPACE_WRITE_PROTOCOL}`, `\n\n${WORKSPACE_WRITE_PROTOCOL.split('\n')[0]}`] : []),
+      ]
+      for (const marker of markers) {
+        const at = out.lastIndexOf(marker)
+        if (at >= 0) out = out.slice(0, at)
+      }
+      return out
+    }
     const forwardEvent = (event: RunEvent): void => {
-      // run.started carries the full prompt (including private project
-      // memories) onto the tenant-wide event stream; downstream listeners
-      // only get the original task text, never the injected suffix.
-      params.onEvent?.(event.type === 'run.started' ? { ...event, task: params.session.task.prompt } : event)
+      params.onEvent?.(event.type === 'run.started' ? { ...event, task: stripInjectedTail(event.task) } : event)
       if (event.type === 'tool.called' && !allowedTools.has(event.name)) {
         app.events.emit({
           type: 'tool.denied',
