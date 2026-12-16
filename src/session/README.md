@@ -12,7 +12,6 @@ silently clobbering.
 | `sessionBackend.ts` | The `SessionBackend` port: `append`, `get`, `readModifyWrite`, `list`, project CRUD, `deleteSession`, and a required `withTenant`. Implementations must keep version-check + commit atomic. |
 | `sessionStore.ts` | In-memory `SessionStore` plus the shared `rehydrate(events)` reducer and the `StreamIntegrityError`/`VersionConflictError` types. |
 | `deepFreeze.ts` | `deepFreeze(value)` — recursively freezes an object graph. Used by every backend to prevent snapshot mutation. |
-| `eventLogBackend.ts` | `EventLogBackend`: the same contract over the NDJSON `EventLogStore`, with a per-session `SessionSnapshot` cache and `#versions` map for zero-I/O hits; invalidated on `append` to that session. |
 | `postgresBackend.ts` | `PostgresBackend` over Postgres event tables. CAS is enforced inside a `FOR UPDATE` transaction. Per-session `SessionSnapshot` cache with `#versions` in-memory counter for zero-I/O hits; the cache is single-process state — cross-process writes fall through to Postgres and re-sync. |
 | `db.ts` | Minimal `Db` seam (`query`/`exec`/`transaction`) with `pglite` (hermetic CI) and `pg` (managed) adapters. |
 | `migrations.ts` | Hand-rolled runner: applied-versions table, standard-SQL migrations in one transaction guarded by an advisory xact lock, so the identical statements run on both drivers. |
@@ -29,8 +28,7 @@ implementation must honor — each is pinned by a `backendContract` case:
    no `await` in between, or two writers can both pass the guard (#32).
 2. **`deleteSession` is tenant-scoped and idempotent.** It resolves for unknown
    ids, never touches another tenant's stream, and the next append to a deleted
-   id starts a fresh version-1 stream. EventLogBackend implements it as a
-   `session.deleted` tombstone envelope; Postgres/SessionStore purge outright.
+   id starts a fresh version-1 stream (Postgres/SessionStore purge outright).
 3. **`withTenant` is required, not optional.** It returns a backend view scoped
    to the tenant; a session id can never be shared across tenants (append
    rejects with `VersionConflictError` on affinity mismatch).

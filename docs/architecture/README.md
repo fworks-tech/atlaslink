@@ -89,7 +89,6 @@ the same event-sourced sessions.
             ┌───────────────────────────────────────────────┐
             │  session/  SessionBackend port                │
             │   ├─ SessionStore (in-memory, shipped)        │
-            │   ├─ EventLogBackend (NDJSON, shipped)        │
             │   └─ PostgresBackend (Postgres event tables,  │
             │      shipped)                                 │
             │  Db seam (pglite in CI / pg in prod)          │
@@ -139,8 +138,8 @@ The chain is `RunEventBus → session worker → EventBroadcaster → EventLogSt
 A `Session` is an event-sourced aggregate (ADR-004): `session.*` events are the
 commit, `version` is the optimistic CAS token, and rehydration is deterministic.
 The `SessionBackend` port (`src/session/sessionBackend.ts`) is implemented by the
-in-memory `SessionStore`, the NDJSON `EventLogBackend`, and the `PostgresBackend`
-over event tables. All backends
+in-memory `SessionStore` and the `PostgresBackend`
+over event tables. Both backends
 bind to the same behavioral contract (`backendContract`), so a swap cannot silently
 change observable semantics.
 
@@ -173,8 +172,8 @@ Projects are workspace containers for sessions. The projects layer adds:
   status/since/limit/offset filters.
 
 The `SessionBackend` port is extended with `listProjects()`, `getProject()`, and
-`createProject()`. All three backends implement these methods (in-memory for
-`SessionStore` and `EventLogBackend`; Postgres-backed for `PostgresBackend`).
+`createProject()`. Both backends implement these methods (in-memory for
+`SessionStore`; Postgres-backed for `PostgresBackend`).
 
 ## The auth layer (P0, ADR-008)
 
