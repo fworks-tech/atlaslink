@@ -148,9 +148,10 @@ The dashboard at [atlas.flabs.tech](https://atlas.flabs.tech) is a Next.js app w
 
 ### Oracle Cloud Always Free (retired)
 
-A zero-cost option kept for reference only: VM + Caddy + Docker Compose. Retired
-in [#329](https://github.com/fworks-tech/atlaslink/issues/329); the archived
-guide is [`docs/archive/deploy-oracle-free-tier.md`](docs/archive/deploy-oracle-free-tier.md).
+Retired in [#329](https://github.com/fworks-tech/atlaslink/issues/329) and
+removed from the repo outright after the full migration to AWS; the archived
+guide is kept as historical record only:
+[`docs/archive/deploy-oracle-free-tier.md`](docs/archive/deploy-oracle-free-tier.md).
 
 ## Roadmap
 

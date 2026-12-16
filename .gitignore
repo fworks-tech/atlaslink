@@ -57,7 +57,6 @@ dashboard/.env.local
 .agenthood/preferences.json
 .agenthood/costs.jsonl
 !.agenthood/config.json
-!deploy/oracle/.env.example
 router-config.json
 
 # Cosmo Router local runtime (#320)
