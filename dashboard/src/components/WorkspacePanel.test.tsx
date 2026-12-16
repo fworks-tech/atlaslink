@@ -123,14 +123,30 @@ describe("WorkspacePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
     expect(await screen.findByText(/changed since it was read/)).toBeDefined();
     expect(editor).toHaveValue("# mine");
-    // retry still sends the ORIGINAL base — the conflict is not silently bypassed
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
-    await waitFor(() =>
-      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# mine", "edit notes.md", undefined, "a".repeat(40))
-    );
-    // explicit reload discards the draft and loads the concurrent version
+    await waitFor(() => expect(apiMock.writeWorkspaceFile).toHaveBeenCalledTimes(2));
+    expect(apiMock.writeWorkspaceFile).toHaveBeenNthCalledWith(2, "proj-1", "notes.md", "# mine", "edit notes.md", undefined, "a".repeat(40));
     fireEvent.click(screen.getByRole("button", { name: /Reload latest/ }));
     expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# someone else\n");
+  });
+
+  it("clears a file conflict when navigating to another file", async () => {
+    apiMock.readWorkspaceFile.mockReset();
+    apiMock.writeWorkspaceFile.mockReset();
+    apiMock.readWorkspaceFile
+      .mockResolvedValueOnce({ ok: true, content: "# hello\n", sha: "a".repeat(40) })
+      .mockResolvedValue({ ok: true, content: "# other\n", sha: "b".repeat(40) });
+    apiMock.writeWorkspaceFile.mockRejectedValue(new Error("file changed since it was read; reload before saving"));
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Edit notes.md" }), { target: { value: "# mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    expect(await screen.findByText(/changed since it was read/)).toBeDefined();
+    expect(screen.getByRole("button", { name: /Reload latest/ })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open .gitignore" }));
+    expect(await screen.findByRole("textbox", { name: "Edit .gitignore" })).toHaveValue("# other\n");
+    expect(screen.queryByRole("button", { name: /Reload latest/ })).toBeNull();
+    expect(screen.queryByText(/changed since it was read/)).toBeNull();
   });
 
   it("preserves edits typed while a save is pending and advances only the base sha", async () => {
@@ -144,7 +160,6 @@ describe("WorkspacePanel", () => {
     const editor = await screen.findByRole("textbox", { name: "Edit notes.md" });
     fireEvent.change(editor, { target: { value: "# v2" } });
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
-    // keep typing while the write is in flight
     fireEvent.change(editor, { target: { value: "# v3 draft" } });
     resolveWrite?.({ ok: true, sha: "c".repeat(40), blobSha: "d".repeat(40) });
     await waitFor(() => expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", false));

@@ -77,7 +77,12 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   }, [refresh]);
 
   const openFile = async (path: string): Promise<void> => {
-    setConflictPath((cur) => (cur === path ? null : cur));
+    // navigation replaces the editor, so a conflict banner for another
+    // file (and its error) must not survive into the new selection
+    if (conflictPath !== null) {
+      setConflictPath(null);
+      setError(null);
+    }
     const seq = ++openSeq.current;
     const gen = mutationGen.current.get(path) ?? 0;
     setSelectedFile(path);
@@ -106,6 +111,8 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   const openCommit = async (index: number): Promise<void> => {
     const commit = commits[index];
     if (!commit) return;
+    setConflictPath(null);
+    setError(null);
     openSeq.current += 1;
     setSelectedFile(null);
     setEditor(null);
