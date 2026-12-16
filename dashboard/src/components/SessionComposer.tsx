@@ -5,6 +5,7 @@ import { createTask, getProviders, getAgents, subscribeAgentsChanged, ApiError }
 import type { ProviderChoice } from "@/lib/api";
 import type { Project } from "@/lib/types";
 import FadeIn from "./FadeIn";
+import { Button, Field, SelectField, TextAreaField } from "@/components/ui";
 
 const SAMPLE_PROMPTS = [
   "Review my pull request for security vulnerabilities",
@@ -26,13 +27,37 @@ const SAMPLE_PROMPTS = [
 
 export function SessionComposer({
   projects,
+  defaultProjectId,
+  defaultProjectRequest = 0,
   onCreateSession,
 }: {
   projects: Project[];
+  /** A project the reader picked elsewhere (project sheet) starts preselected. */
+  defaultProjectId?: string;
+  /** increments on every project-sheet ask, so re-asking the same project resets the pick */
+  defaultProjectRequest?: number;
   onCreateSession: (sessionId: string) => void;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [projectId, setProjectId] = useState<string>("");
+  // the inbox is every workspace's default landing spot, so the first ask needs
+  // no project decision — the Options summary still shows where it will land
+  const fallbackProjectId = projects.find((p) => p.name === "inbox")?.id ?? "";
+  const [projectId, setProjectId] = useState<string>(defaultProjectId ?? fallbackProjectId);
+  // a project picked elsewhere (project sheet) preselects during render, the
+  // same adjust-state pattern the room uses, so no effect round-trip is needed
+  const [appliedDefault, setAppliedDefault] = useState<string | undefined>(defaultProjectId);
+  const [appliedRequest, setAppliedRequest] = useState(defaultProjectRequest);
+  if (defaultProjectId && (defaultProjectId !== appliedDefault || defaultProjectRequest !== appliedRequest)) {
+    setAppliedDefault(defaultProjectId);
+    setAppliedRequest(defaultProjectRequest);
+    setProjectId(defaultProjectId);
+  }
+  // projects arrive after the first render; adopt the fallback once they do
+  const [adoptedFallback, setAdoptedFallback] = useState(Boolean(projectId));
+  if (!adoptedFallback && fallbackProjectId) {
+    setAdoptedFallback(true);
+    if (!projectId) setProjectId(fallbackProjectId);
+  }
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; kind: "success" | "error" } | null>(null);
@@ -170,55 +195,53 @@ export function SessionComposer({
       </FadeIn>
 
       <div className="relative z-10 w-full max-w-2xl">
+        <form data-tour="composer" onSubmit={submit} className="rounded-panel border border-line bg-surface/80 p-5 shadow-card backdrop-blur-sm sm:p-6">
+          <p className="text-[10px] font-medium uppercase tracking-widest text-muted">New session</p>
+          <h1 className="mt-1 text-xl font-semibold tracking-tight text-foreground" style={{ fontFamily: "var(--font-display)" }}>
+            Ask Atlas
+          </h1>
 
-        <form onSubmit={submit} className="rounded-xl border border-line bg-surface/80 backdrop-blur-sm p-6">
-          <div className="flex flex-col gap-4">
-            <textarea
-              id="composer-prompt"
+          <div className="mt-4 space-y-3">
+            <TextAreaField
+              label="What should the room work on?"
+              hideLabel
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder={SAMPLE_PROMPTS[cycleIdx]}
               rows={3}
               maxLength={10000}
               autoFocus
-              className="w-full rounded-lg border border-line bg-raised px-4 py-3 text-base text-foreground outline-none placeholder:text-muted/50 focus:border-accent/50 resize-none sm:text-sm"
             />
             <div className="flex flex-wrap gap-1.5">
-              {SAMPLE_PROMPTS.slice(0, 4).map((p) => (
+              {SAMPLE_PROMPTS.slice(0, 3).map((p) => (
                 <button
                   key={p}
                   type="button"
                   onClick={() => setPrompt(p)}
-                  className="rounded-full border border-line bg-raised px-2.5 py-1 text-[11px] text-muted transition-colors hover:border-accent/30 hover:text-foreground"
+                  className="rounded-full border border-line bg-raised px-2.5 py-1 text-[11px] text-muted transition-colors hover:border-accent/40 hover:text-foreground"
                 >
-                  {p.slice(0, 32)}…
+                  {p.length > 34 ? `${p.slice(0, 34)}…` : p}
                 </button>
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1.5 text-xs text-muted">
-                agent
-                <select
-                  aria-label="agent"
-                  value={agent}
-                  onChange={(e) => setAgent(e.target.value)}
-                  className="min-h-[44px] max-w-44 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-base text-foreground outline-none focus:border-accent/50 sm:text-sm"
-                >
+            <details className="rounded-md border border-line bg-raised/40 px-3 py-2">
+              <summary className="cursor-pointer text-xs text-muted">
+                Options · {agent} · {projects.find((p) => p.id === projectId)?.name ?? "no project"}
+              </summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <SelectField label="agent" value={agent} onChange={(e) => setAgent(e.target.value)}>
                   {agentOptions.map((o) => (
                     <option key={o.name} value={o.name}>
                       {o.name}
                       {o.custom ? " ✦" : ""}
                     </option>
                   ))}
-                </select>
-              </label>
-              {providers && providers.length > 0 ? (
-                <>
-                  <label className="flex items-center gap-1.5 text-xs text-muted">
-                    provider
-                    <select
-                      aria-label="provider"
+                </SelectField>
+                {providers && providers.length > 0 ? (
+                  <>
+                    <SelectField
+                      label="provider"
                       value={provider}
                       onChange={(e) => {
                         const next = e.target.value;
@@ -226,7 +249,6 @@ export function SessionComposer({
                         const def = providers.find((p) => p.name === next);
                         setModel(def?.model ?? "");
                       }}
-                      className="min-h-[44px] rounded-lg border border-line bg-raised px-2.5 py-1.5 text-base text-foreground outline-none focus:border-accent/50 sm:text-sm"
                     >
                       {providers.map((p) => (
                         <option key={p.name} value={p.name}>
@@ -234,51 +256,41 @@ export function SessionComposer({
                           {p.configured === false ? " (no key)" : ""}
                         </option>
                       ))}
-                    </select>
-                  </label>
-                  <label className="flex flex-1 items-center gap-1.5 text-xs text-muted sm:flex-none">
-                    model
-                    <input
-                      aria-label="model"
+                    </SelectField>
+                    <Field
+                      label="model"
                       value={model}
                       onChange={(e) => setModel(e.target.value.slice(0, 200))}
                       placeholder="default"
-                      className="min-h-[44px] w-40 rounded-lg border border-line bg-raised px-2.5 py-1.5 text-base text-foreground outline-none placeholder:text-muted/50 focus:border-accent/50 sm:text-sm"
                     />
-                  </label>
-                </>
-              ) : null}
-
-              {/* sessions always live in a project (spec: auth-app-flow §3);
-                  with no projects yet the submit stays disabled — the inbox
-                  is auto-created by the app shell */}
-              <select
-                id="composer-project"
-                aria-label="project"
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="rounded-lg border border-line bg-raised px-2.5 py-1.5 text-xs text-muted outline-none focus:border-accent/50"
-              >
-                <option value="" disabled>
-                  {projects.length > 0 ? "select project" : "no projects yet"}
-                </option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
+                  </>
+                ) : null}
+                <SelectField
+                  label="project"
+                  value={projectId}
+                  onChange={(e) => setProjectId(e.target.value)}
+                >
+                  <option value="" disabled>
+                    {projects.length > 0 ? "select project" : "no projects yet"}
                   </option>
-                ))}
-              </select>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+            </details>
 
-              <button
-                type="submit"
-                disabled={submitting || !prompt.trim() || !projectId}
-                className="ml-auto min-h-[44px] rounded-lg bg-accent/15 px-4 py-1.5 text-sm font-medium text-accent transition-colors hover:bg-accent/25 disabled:opacity-40"
-              >
-                {submitting ? "sending…" : "Ask Atlas"}
-              </button>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-muted">
+                {projectId ? "The room opens as soon as you ask." : "Pick a project to start."}
+              </span>
+              <Button type="submit" variant="primary" busy={submitting} disabled={!prompt.trim() || !projectId}>
+                Ask Atlas
+              </Button>
             </div>
-
-            {error && <p className="text-xs text-danger">{error}</p>}
+            {error && <p role="alert" className="text-xs text-danger">{error}</p>}
           </div>
         </form>
         {toast && (

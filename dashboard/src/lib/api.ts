@@ -357,9 +357,9 @@ export function listWorkspaceFiles(projectId: string): Promise<{ ok: boolean; fi
   return fetchJSON<{ ok: boolean; files: string[] }>(`/projects/${encodeURIComponent(projectId)}/workspace/files`);
 }
 
-export function readWorkspaceFile(projectId: string, path: string): Promise<{ ok: boolean; content: string }> {
+export function readWorkspaceFile(projectId: string, path: string): Promise<{ ok: boolean; content: string; sha?: string }> {
   const params = new URLSearchParams({ path });
-  return fetchJSON<{ ok: boolean; content: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file?${params.toString()}`);
+  return fetchJSON<{ ok: boolean; content: string; sha?: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file?${params.toString()}`);
 }
 
 export function logWorkspaceCommits(projectId: string): Promise<{ ok: boolean; commits: WorkspaceCommit[] }> {
@@ -371,6 +371,14 @@ export function logWorkspaceCommits(projectId: string): Promise<{ ok: boolean; c
 export function diffWorkspace(projectId: string, from: string, to: string): Promise<{ ok: boolean; diff: string }> {
   const params = new URLSearchParams({ from, to });
   return fetchJSON<{ ok: boolean; diff: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/diff?${params.toString()}`);
+}
+
+export function writeWorkspaceFile(projectId: string, path: string, content: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string; blobSha?: string | null }> {
+  return fetchJSON<{ ok: boolean; sha: string; blobSha?: string | null }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "PUT", body: JSON.stringify({ path, content, message, ...(sessionId ? { sessionId } : {}), ...(baseSha !== undefined ? { baseSha } : {}) }) });
+}
+
+export function deleteWorkspaceFile(projectId: string, path: string, message: string, sessionId?: string, baseSha?: string): Promise<{ ok: boolean; sha: string }> {
+  return fetchJSON<{ ok: boolean; sha: string }>(`/projects/${encodeURIComponent(projectId)}/workspace/file`, { method: "DELETE", body: JSON.stringify({ path, message, ...(sessionId ? { sessionId } : {}), ...(baseSha !== undefined ? { baseSha } : {}) }) });
 }
 
 export function commitWorkspace(projectId: string, message: string, sessionId?: string): Promise<{ ok: boolean; sha: string }> {
@@ -394,11 +402,11 @@ export function markNotificationRead(id: string): Promise<{ ok: boolean }> {
 export interface AuthResponse {
   ok: boolean;
   token: string;
-  user: { id: string; email: string };
+  user: { id: string; email: string; display_name?: string };
 }
 
 function persistAuth(res: AuthResponse): AuthResponse {
-  saveAuth(res.token, res.user.email, res.user.id);
+  saveAuth(res.token, res.user.email, res.user.id, res.user.display_name);
   return res;
 }
 
@@ -409,3 +417,33 @@ export function registerAccount(email: string, password: string): Promise<AuthRe
 export function login(email: string, password: string): Promise<AuthResponse> {
   return fetchJSON<AuthResponse>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }).then(persistAuth);
 }
+
+export interface ProfileResponse {
+  ok: boolean;
+  user: { id: string; email: string; display_name?: string; tenant_id?: string };
+}
+
+export function getProfile(): Promise<ProfileResponse> {
+  return fetchJSON<ProfileResponse>("/auth/me");
+}
+
+export function updateProfile(displayName: string): Promise<ProfileResponse> {
+  return fetchJSON<ProfileResponse>("/auth/me", { method: "PATCH", body: JSON.stringify({ displayName }) }).then((response) => {
+    const current = loadAuth();
+    if (current && current.userId === response.user.id) saveAuth(current.jwt, current.email, current.userId, response.user.display_name);
+    return response;
+  });
+}
+
+export type MemoryKind = "human" | "agent" | "decision" | "session";
+export interface ProjectMemory { id: string; content: string; source: string; agent: string; kind: MemoryKind; access: string[]; useCount: number; lastUsedAt?: string; lastSessionId?: string; createdAt: string; updatedAt: string }
+export interface McpTool { name: string; enabled: boolean; description?: string; agents?: string[] }
+export interface McpServer { id: string; name: string; endpoint: string; secretEnv?: string; agents?: string[]; enabled: boolean; tools: McpTool[]; createdAt: string; updatedAt: string }
+export interface McpInvocation { id: string; serverId: string; tool: string; agent: string; sessionId?: string; userId?: string; status: string; durationMs?: number; error?: string; at: string }
+export interface ProjectContext { servers: McpServer[]; memories: ProjectMemory[]; invocations: McpInvocation[] }
+export const getProjectContext = (projectId: string) => fetchJSON<{ ok: boolean; context: ProjectContext }>(`/projects/${encodeURIComponent(projectId)}/context`);
+export const createProjectMemory = (projectId: string, body: Omit<ProjectMemory, "id" | "createdAt" | "updatedAt" | "useCount" | "lastUsedAt" | "lastSessionId">) => fetchJSON<{ ok: boolean; memory: ProjectMemory }>(`/projects/${encodeURIComponent(projectId)}/memories`, { method: "POST", body: JSON.stringify(body) });
+export const updateProjectMemory = (projectId: string, memoryId: string, body: Partial<Pick<ProjectMemory, "content" | "source" | "agent" | "kind" | "access">>) => fetchJSON<{ ok: boolean; memory: ProjectMemory }>(`/projects/${encodeURIComponent(projectId)}/memories/${memoryId}`, { method: "PATCH", body: JSON.stringify(body) });
+export const deleteProjectMemory = (projectId: string, memoryId: string) => fetchJSON<{ ok: boolean }>(`/projects/${encodeURIComponent(projectId)}/memories/${memoryId}`, { method: "DELETE" });
+export const createMcpServer = (projectId: string, body: { name: string; endpoint: string; secretEnv?: string; agents?: string[]; tools?: McpTool[] }) => fetchJSON<{ ok: boolean; server: McpServer }>(`/projects/${encodeURIComponent(projectId)}/mcp-servers`, { method: "POST", body: JSON.stringify(body) });
+export const updateMcpServer = (projectId: string, serverId: string, body: { enabled?: boolean; tools?: McpTool[]; agents?: string[]; secretEnv?: string }) => fetchJSON<{ ok: boolean; server: McpServer }>(`/projects/${encodeURIComponent(projectId)}/mcp-servers/${serverId}`, { method: "PATCH", body: JSON.stringify(body) });

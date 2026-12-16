@@ -176,6 +176,18 @@ export function SocietyDiagram({
   // the same inspector detail without requiring a second click. Depends on the
   // memoised projection (not live node state) so drags/selections don't retrigger.
   const hydratedRef = useRef(new Set<string>());
+  // the reader owns the viewport once they pan or zoom; refits stop there
+  const moved = useRef(false);
+  // the graph arrives node by node, so the refit has to read the latest shape
+  // rather than the one captured when the canvas initialised
+  const liveIds = useRef<string[]>([]);
+  const idSignature = withDrafts(nodes, draftNodes)
+    .map((n) => n.id)
+    .join("|");
+  useEffect(() => {
+    liveIds.current = idSignature.split("|").filter(Boolean);
+  }, [idSignature]);
+  const flowRef = useRef<FlowInstance | null>(null);
   useEffect(() => {
     if (!selectedNodeId || !onNodeClick || hydratedRef.current.has(selectedNodeId)) return;
     const match = nextNodes.find((n) => n.id === selectedNodeId);
@@ -197,7 +209,12 @@ export function SocietyDiagram({
 
   return (
     <ReactFlowProvider>
-      <Dropzone onDraftDrop={onDraftDrop}>
+      <Dropzone
+        onDraftDrop={onDraftDrop}
+        onUserGesture={() => {
+          moved.current = true;
+        }}
+      >
         <ReactFlow
           // remount per session so fitView re-centers on the isolated chain
           key={selectedSessionId}
@@ -210,6 +227,17 @@ export function SocietyDiagram({
           nodeTypes={nodeTypes}
           fitView
           fitViewOptions={{ padding: 0.2 }}
+          onInit={(instance) => {
+            flowRef.current = instance;
+            // A sheet hands the canvas its width only after layout and nodes
+            // report sizes a tick later, so the library's own fitView lands on
+            // stale bounds. Fit from the live nodes ourselves, then again once
+            // they have settled — unless the reader has taken the viewport.
+            const fit = (): void => fitToNodes(instance, liveIds.current, moved);
+            fit();
+            window.setTimeout(fit, 350);
+            window.setTimeout(fit, 900);
+          }}
           minZoom={0.2}
           snapToGrid
           snapGrid={[8, 8]}
@@ -231,20 +259,80 @@ export function SocietyDiagram({
   );
 }
 
+type FlowInstance = {
+  getNodes: () => Array<{
+    id: string;
+    position: { x: number; y: number };
+    measured?: { width?: number; height?: number };
+    width?: number;
+    height?: number;
+  }>;
+  setViewport: (viewport: { x: number; y: number; zoom: number }) => unknown;
+};
+
+const FIT_PADDING = 32;
+const MAX_FIT_ZOOM = 1.6;
+const MIN_FIT_ZOOM = 0.2;
+
+/**
+ * Centre the graph on its real measured box. The library's fitView runs before
+ * node sizes exist inside a freshly mounted sheet, which leaves a chain hanging
+ * below the fold; this reads the nodes back and frames them deterministically.
+ */
+function fitToNodes(instance: FlowInstance, ids: string[], moved: { current: boolean }): void {
+  if (moved.current) return;
+  const canvas = document.querySelector('[data-testid="flow-dropzone"]') as HTMLElement | null;
+  if (!canvas) return;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (width === 0 || height === 0) return;
+  const nodes = instance.getNodes().filter((node) => ids.includes(node.id));
+  if (nodes.length === 0) return;
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const node of nodes) {
+    const nodeWidth = node.measured?.width ?? node.width ?? 240;
+    const nodeHeight = node.measured?.height ?? node.height ?? 96;
+    minX = Math.min(minX, node.position.x);
+    minY = Math.min(minY, node.position.y);
+    maxX = Math.max(maxX, node.position.x + nodeWidth);
+    maxY = Math.max(maxY, node.position.y + nodeHeight);
+  }
+
+  const spanX = Math.max(maxX - minX, 1);
+  const spanY = Math.max(maxY - minY, 1);
+  const zoom = Math.max(
+    Math.min((width - FIT_PADDING * 2) / spanX, (height - FIT_PADDING * 2) / spanY, MAX_FIT_ZOOM),
+    MIN_FIT_ZOOM,
+  );
+  void instance.setViewport({
+    x: (width - spanX * zoom) / 2 - minX * zoom,
+    y: (height - spanY * zoom) / 2 - minY * zoom,
+    zoom,
+  });
+}
+
 // Drop target inside the flow provider so palette drops convert to flow
 // coordinates. Without an agent payload (or without a composer handler) the
 // drop is ignored and the live canvas is untouched.
 function Dropzone({
   onDraftDrop,
+  onUserGesture,
   children,
 }: {
   onDraftDrop?: (agentType: string, position: XYPosition) => void;
+  onUserGesture?: () => void;
   children: React.ReactNode;
 }) {
   const { screenToFlowPosition } = useReactFlow();
   return (
     <div
       data-testid="flow-dropzone"
+      onPointerDown={onUserGesture}
+      onWheelCapture={onUserGesture}
       onDragOver={(e) => {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";

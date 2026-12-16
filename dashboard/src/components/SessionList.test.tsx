@@ -43,8 +43,8 @@ describe("SessionList", () => {
     render(<SessionList />);
     expect(screen.getByText("prompt 1")).toBeInTheDocument();
     expect(screen.getByText("prompt 2")).toBeInTheDocument();
-    // no virtualization spacers
-    expect(document.querySelectorAll('[aria-hidden="true"]')).toHaveLength(0);
+    // no virtualization spacers (the status dots are aria-hidden too)
+    expect(document.querySelectorAll('[data-testid="virtual-spacer"]')).toHaveLength(0);
   });
 
   it("selects rows through a real button with valid table semantics", () => {

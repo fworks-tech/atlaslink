@@ -19,8 +19,7 @@ describe("landing page", () => {
     expect(screen.getByText("Ask Atlas.")).toBeDefined();
     expect(screen.getByText("Together, live.")).toBeDefined();
     const open = screen.getByText("Open Atlas · live demo");
-    expect(open.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.queryByRole("link", { name: "Open Atlas · live demo" })).toBeNull();
+    expect(open.closest("a")?.getAttribute("href")).toBe("/atlas");
     expect(screen.getByRole("link", { name: "My Atlas · sign in" }).getAttribute("href")).toBe("/login");
   });
 
@@ -28,6 +27,8 @@ describe("landing page", () => {
     render(<LandingPage />);
     expect(screen.getByText(/The room, not the queue/i)).toBeInTheDocument();
     expect(screen.getByText(/Session activity, recorded for review/i)).toBeInTheDocument();
+    expect(screen.getByText(/The work stays with the project/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Read the release notes/i })).toBeInTheDocument();
     expect(screen.queryByText(/Hand it to the room/i)).toBeNull();
     expect(screen.queryByText(/Live Shared Room/i)).toBeNull();
     expect(screen.queryByText(/specialized members/i)).toBeNull();

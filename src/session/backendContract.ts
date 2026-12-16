@@ -16,7 +16,7 @@ const created: SessionEvent = {
 
 /**
  * The behavioral contract every SessionBackend must satisfy. In-memory
- * SessionStore, EventLogBackend, and PostgresBackend all bind to it so a
+ * SessionStore and PostgresBackend both bind to it so a
  * backend swap cannot silently change observable semantics.
  */
 export async function backendContract(name: string, create: () => Promise<SessionBackend>): Promise<void> {

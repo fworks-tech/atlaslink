@@ -6,10 +6,12 @@ import { Sidebar } from "@/components/Sidebar";
 import { SessionComposer } from "@/components/SessionComposer";
 import { NodePalette } from "@/components/NodePalette";
 import { SocietyDiagram } from "@/components/SocietyDiagram";
-import { SessionList } from "@/components/SessionList";
 import { SessionInspector } from "@/components/SessionInspector";
-import { SessionThread } from "@/components/SessionThread";
-import { ApprovalInbox } from "@/components/ApprovalInbox";
+import { RoomView } from "@/components/room/RoomView";
+import { StatusBadge } from "@/components/StatusBadge";
+import { Button, Sheet } from "@/components/ui";
+import { OnboardingTour } from "@/components/OnboardingTour";
+import { ProjectSheet } from "@/components/ProjectSheet";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useProjects } from "@/hooks/useProjects";
 import { useAuth } from "@/hooks/useAuth";
@@ -20,7 +22,7 @@ import { useEvents } from "@/hooks/useEvents";
 import { decodeShareLink, encodeShareLink, canonicalUrl } from "@/lib/shareLink";
 import { hasStoredSidebarOpen, loadSidebarOpen, saveSidebarOpen } from "@/lib/sidebarState";
 import { clearLastSession, isDiagramMode, loadDiagramMode, loadLastSession, saveDiagramMode, saveLastSession } from "@/lib/uiPrefs";
-import { replyToSession, steerSession, cancelSession, createTask, askFollowup, getMembers, ApiError } from "@/lib/api";
+import { replyToSession, steerSession, cancelSession, createTask, askFollowup, getMembers, getTasks, ApiError } from "@/lib/api";
 import { ChatComposer, type ReplyTarget } from "@/components/ChatComposer";
 import { WorkspacePanel } from "@/components/WorkspacePanel";
 import { AgentManager } from "@/components/AgentManager";
@@ -28,7 +30,28 @@ import type { MemberDirectoryEntry } from "@/lib/types";
 import { useRoomPresence } from "@/hooks/useRoomPresence";
 import { useDeliveryReceipts } from "@/hooks/useDeliveryReceipts";
 import type { GraphMode } from "@/lib/graph";
-import type { BridgeEvent } from "@/lib/types";
+import type { BridgeEvent, Session } from "@/lib/types";
+
+/** One line that tells the reader what the session needs from them. */
+function sessionSentence(session: Session | null): string {
+  if (!session) return "Nothing selected yet.";
+  switch (session.status) {
+    case "awaiting_input":
+      return "Atlas is waiting on your answer below. Approve, reject, or reply in your own words.";
+    case "running":
+      return "The room is live. Follow the run as it happens, or steer it from the composer.";
+    case "queued":
+      return "Queued. The room starts as soon as an agent picks it up.";
+    case "succeeded":
+      return "This run finished. Ask a follow-up to keep the same thread going.";
+    case "failed":
+      return "The run failed. Check the record, then resume or start a new session.";
+    case "cancelled":
+      return "This run was cancelled. Resume it or start a new session.";
+    default:
+      return "The session as a live room.";
+  }
+}
 
 // Typing heartbeats older than this drop out of the indicator.
 const TYPING_FRESH_MS = 6000;
@@ -59,7 +82,7 @@ function HomeInner() {
   const selectedNodeId = searchParams.get("node") ?? decoded?.n ?? undefined;
   const rawMode = (searchParams.get("mode") ?? (decoded?.m as string) ?? loadDiagramMode("full")) as GraphMode;
   const mode: GraphMode = (["chain", "fanout", "full"].includes(rawMode) ? rawMode : "full") as GraphMode;
-  const { projects, loading: projectsLoading, error: projectsError, addProject, ensureInbox } = useProjects();
+  const { projects, loading: projectsLoading, error: projectsError, inboxError, addProject, ensureInbox } = useProjects();
   const { sessions, loading: sessionsLoading, error: sessionsError, refresh: refreshSessions, hydrateSession, patchSessionStatus } = useSessions();
   const { events, sessionTyping = [] } = useEvents();
   const { members } = useRoomPresence(selectedSessionId);
@@ -67,6 +90,31 @@ function HomeInner() {
   // drops the first palette agent, so the live diagram renders untouched.
   const drafts = useDraftFlow(selectedSessionId ?? "");
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  // Secondary surfaces (diagram, agents, workspace) open on demand: the room
+  // stays the only thing stacked under the header.
+  const [sheet, setSheet] = useState<null | "diagram" | "agents" | "workspace">(null);
+  const [openProjectId, setOpenProjectId] = useState<string | null>(null);
+  // the global sessions page may not contain this project's rows — fetch them
+  // per project so the sheet's empty state only follows a confirmed empty result
+  const [projectSessions, setProjectSessions] = useState<{ id: string; sessions: Session[]; loading: boolean; error: string | null }>({ id: "", sessions: [], loading: false, error: null });
+  useEffect(() => {
+    if (!openProjectId) return;
+    let cancelled = false;
+    const forId = openProjectId;
+    void getTasks(50, 0, forId)
+      .then((res) => {
+        if (!cancelled) setProjectSessions({ id: forId, sessions: res.sessions, loading: false, error: null });
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setProjectSessions({ id: forId, sessions: [], loading: false, error: err instanceof Error ? err.message : "failed to load project sessions" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openProjectId]);
+  const [composerProjectId, setComposerProjectId] = useState<string | undefined>(undefined);
+  const [composerProjectRequest, setComposerProjectRequest] = useState(0);
+  const [tourOpen, setTourOpen] = useState(false);
   const copyTimer = useRef<number | null>(null);
   // Sidebar drawer: open on desktop, closed on phones unless the user chose
   // otherwise. The phone default adjusts during render (React's "adjust
@@ -90,14 +138,15 @@ function HomeInner() {
   useEffect(() => {
     if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSidebarOpen(false);
-        toggleRef.current?.focus();
-      }
+      if (e.key !== "Escape") return;
+      // an open sheet (or the tour) owns Escape — stopPropagation cannot recall this listener
+      if (sheet || openProjectId || tourOpen) return;
+      setSidebarOpen(false);
+      toggleRef.current?.focus();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [sidebarOpen]);
+  }, [sidebarOpen, sheet, openProjectId, tourOpen]);
   const closeSidebar = useCallback(() => {
     setSidebarOpen(false);
     toggleRef.current?.focus();
@@ -272,8 +321,10 @@ function HomeInner() {
   }, [selectedSessionId, rawQ, searchParams, router]);
 
   const handleSelectSession = useCallback(
-    (id: string) => {
-      const projectOfSession = sessions.find((s) => s.sessionId === id)?.projectId;
+    (id: string, projectId?: string) => {
+      // the project sheet knows its project even when the session is absent
+      // from the global page; the lookup stays as the fallback for other callers
+      const projectOfSession = projectId ?? sessions.find((s) => s.sessionId === id)?.projectId;
       const params = new URLSearchParams(searchParams.toString());
       params.set("session", id);
       if (projectOfSession) params.set("project", projectOfSession);
@@ -289,6 +340,13 @@ function HomeInner() {
     [router, searchParams, sessions]
   );
 
+  const handleOpenProject = useCallback((id: string) => {
+    // reopening the same project refetches its sessions: show loading (and
+    // drop the previous error) instead of the stale empty/error state
+    setProjectSessions((prev) => (prev.id === id ? { ...prev, loading: true, error: null } : prev));
+    setOpenProjectId(id);
+  }, []);
+
   const handleCloseSession = useCallback(() => {
     clearLastSession();
     const params = new URLSearchParams(searchParams.toString());
@@ -297,7 +355,7 @@ function HomeInner() {
     params.delete("node");
     params.delete("q");
     const qs = params.toString();
-    router.push(qs ? `?${qs}` : "/");
+    router.push(qs ? `/atlas?${qs}` : "/atlas");
     setInspectorNode(null);
   }, [router, searchParams]);
 
@@ -315,6 +373,9 @@ function HomeInner() {
 
   const handleNodeClick = useCallback(
     (id: string, type: string, data: unknown) => {
+      // the diagram sheet would cover the inspector (z-50 over z-40) and its
+      // focus trap would reclaim Tab — close it so the inspector is usable
+      setSheet(null);
       setInspectorNode({ id, type, data });
       const params = new URLSearchParams(searchParams.toString());
       params.set("node", id);
@@ -481,7 +542,10 @@ function HomeInner() {
             projects={projects}
             projectsLoading={projectsLoading}
             projectsError={projectsError}
+            inboxError={inboxError}
+            onRetryInbox={() => void ensureInbox()}
             onCreateProject={addProject}
+            onOpenProject={handleOpenProject}
             selectedSessionId={selectedSessionId}
             onSelectSession={handleSelectSession}
           />
@@ -499,56 +563,41 @@ function HomeInner() {
       <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" data-testid="home-main">
         {selectedSessionId ? (
           <div className="mx-auto max-w-6xl px-4 sm:px-8 py-4 sm:py-12">
-            <div className="mb-4 flex flex-wrap items-center gap-2">
+            <div className="mb-3 flex flex-wrap items-center gap-1.5">
               {renderSidebarToggle()}
-              <button
-                type="button"
-                onClick={handleCloseSession}
-      className="inline-flex min-h-[44px] items-center rounded-md border border-line bg-raised px-3 py-1.5 text-sm text-foreground hover:bg-raised/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent transition-colors md:hidden"
-              >
-                ← Back to composer
-              </button>
-              <span className="rounded bg-line px-2 py-1 font-mono text-xs text-muted">{selectedSessionId.slice(0, 20)}…</span>
-              {(() => {
-                const tweakProvider = selectedSession?.tweaks?.provider;
-                const tweakModel = (selectedSession?.tweaks?.member as Record<string, unknown> | undefined)?.model;
-                return typeof tweakProvider === "string" && tweakProvider.length > 0 ? (
-                  <span data-testid="session-provider-badge" className="rounded bg-line px-2 py-1 text-xs text-muted">
-                    {tweakProvider}
-                    {typeof tweakModel === "string" && tweakModel.length > 0 ? ` · ${tweakModel}` : ""}
-                  </span>
-                ) : null;
-              })()}
-              <label htmlFor="diagram-mode" className="text-xs text-muted">Diagram</label>
-              <select
-                id="diagram-mode"
-                value={mode}
-                onChange={(e) => {
-                  const p = new URLSearchParams(searchParams.toString());
-                  p.set("mode", e.target.value);
-                  if (isDiagramMode(e.target.value)) saveDiagramMode(e.target.value);
-                  router.push(`?${p.toString()}`);
-                }}
-                className="rounded border border-line bg-raised px-2 py-1 text-xs text-foreground"
-              >
-                <option value="chain">chain</option>
-                <option value="fanout">fanout</option>
-                <option value="full">full DAG</option>
-              </select>
-              <button
-                onClick={() => void handleCopyLink()}
-                className="rounded bg-accent px-2 py-1 text-xs text-background hover:bg-accent/80"
-              >
-                copy link
-              </button>
-              <span role="status" aria-live="polite" className="text-xs text-muted">
-                {copyState === "copied" ? "Copied!" : copyState === "failed" ? "Copy failed" : ""}
+              <Button variant="ghost" size="sm" onClick={handleCloseSession} className="md:hidden">
+                ← New session
+              </Button>
+              <span className="min-w-0 flex-1" />
+              <Button variant="ghost" size="sm" data-tour="diagram" onClick={() => setSheet("diagram")}>
+                Diagram
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setSheet("agents")}>
+                Agents
+              </Button>
+              {selectedProjectId ? (
+                <Button variant="ghost" size="sm" onClick={() => setSheet("workspace")}>
+                  Workspace
+                </Button>
+              ) : null}
+              <Button variant="secondary" size="sm" onClick={() => void handleCopyLink()}>
+                {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy link"}
+              </Button>
+              <span role="status" aria-live="polite" className="sr-only">
+                {copyState === "copied" ? "Link copied" : copyState === "failed" ? "Copy failed" : ""}
               </span>
-              {selectedProjectId && <span className="text-xs text-muted">project {selectedProjectId.slice(0, 8)}…</span>}
             </div>
-            <header className="mb-6">
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground" style={{ fontFamily: "var(--font-display)" }}>The room, live.</h1>
-              <p className="mt-2 text-sm leading-6 text-muted">The session as a live diagram. Reasoning, tools, and decisions stay on the record. Click any card to inspect. {selectedSession?.status === "awaiting_input" ? "Atlas is awaiting your input. Reply below." : ""}</p>
+            <header className="mb-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1
+                  className="min-w-0 truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl"
+                  style={{ fontFamily: "var(--font-display)" }}
+                >
+                  {selectedSession?.task.prompt ?? "This room"}
+                </h1>
+                {selectedSession ? <StatusBadge status={selectedSession.status} /> : null}
+              </div>
+              <p className="mt-1.5 text-sm leading-6 text-muted">{sessionSentence(selectedSession)}</p>
             </header>
             {sharedSessionGone ? (
               <div role="alert" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-gold/40 bg-gold/10 p-4 text-sm text-gold">
@@ -565,114 +614,133 @@ function HomeInner() {
               </div>
             ) : null}
             <div className="space-y-6">
+              {/* the room: the hand-it-to-the-room surface — presence, the
+                  shared thread, the live run chain and the approval gate */}
               <ErrorBoundary>
-                <NodePalette onSelect={handleAddAgent} />
-                <SocietyDiagram
-                  selectedSessionId={selectedSessionId}
-                  mode={mode}
-                  onNodeClick={handleNodeClick}
-                  selectedNodeId={selectedNodeId}
-                  draftNodes={drafts.draftNodes}
-                  draftEdges={drafts.draftEdges}
-                  onDraftDrop={drafts.addDraftNode}
-                  onDraftConnect={drafts.connectDraft}
-                  onDraftNodesChange={drafts.applyDraftChanges}
+                <RoomView
+                  session={selectedSession ?? null}
+                  events={mergedEvents}
+                  members={members}
+                  typing={typingNames}
+                  assignReceipts={selectedSession ? (turns) => assign(selectedSession.sessionId, selectedSession.correlationId, turns) : undefined}
+                  self={session ? { id: session.userId, name: session.email } : null}
+                  onApprove={() => void sendReply("approve")}
+                  onReject={() => void sendReply("reject")}
+                  onReply={selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (target) => setReply({ sid: selectedSessionId, target }) : undefined}
+                  composerNode={
+                    selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
+                      <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
+                    ) : undefined
+                  }
+                  composer={
+                    composerMode === "reply"
+                      ? { mode: "reply", value: replyContent, onChange: setReplyContent, onSubmit: handleReply, busy: replyBusy, error: replyError }
+                      : composerMode === "steer"
+                        ? { mode: "steer", value: steerContent, onChange: setSteerContent, onSubmit: () => void handleSteer(), busy: steerBusy, error: steerError, onInterrupt: () => void handleInterrupt() }
+                        : { mode: "followup", value: followupContent, onChange: setFollowupContent, onSubmit: () => void handleFollowup(), busy: followupBusy, error: followupError, onResume: () => void handleResume(), resumeBusy, resumeError }
+                  }
                 />
               </ErrorBoundary>
-              <ApprovalInbox onSelect={handleSelectSession} />
-              {typingNames.length > 0 ? (
-                <div role="status" aria-live="polite" data-testid="typing-indicator" className="text-xs text-muted">
-                  {typingNames.length === 1
-                    ? `${typingNames[0]} is typing…`
-                    : `${typingNames.join(", ")} are typing…`}
-                </div>
-              ) : null}
-              <div className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
-                <SessionList onSelect={handleSelectSession} />
-                <div className="min-w-0 space-y-4">
-                  <SessionThread session={selectedSession} events={mergedEvents} members={members} onJump={(id) => handleNodeClick(id, "thread", {})} onReply={(t) => setReply({ sid: selectedSessionId, target: t })} assignReceipts={selectedSession ? (turns) => assign(selectedSession.sessionId, selectedSession.correlationId, turns) : undefined} />
-                  {selectedSession && (selectedSession.status === "queued" || selectedSession.status === "running") ? (
-                    <ChatComposer sessionId={selectedSession.sessionId} directory={directory} replyTo={replyTo} onClearReply={() => setReply({ sid: selectedSessionId, target: null })} onSent={() => void refreshSessions()} />
-                  ) : null}
-                </div>
-              </div>
-              {composerMode === "reply" && awaitingQuestion ? (
-                <div className="rounded-xl border border-accent/30 bg-accent/10 p-4">
-                  <div className="text-sm font-medium text-accent">Atlas asks · {awaitingQuestion.prompt}</div>
-                  {awaitingQuestion.context ? (
-                    <div className="mt-1 text-xs text-muted">{awaitingQuestion.context}</div>
-                  ) : null}
-                  <form onSubmit={(e) => { e.preventDefault(); handleReply(); }} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <input value={replyContent} onChange={(e) => setReplyContent(e.target.value)} placeholder="Type your reply…" aria-label="Reply to Atlas" className="flex-1 rounded border border-line bg-surface px-3 py-2 text-base text-foreground placeholder:text-muted sm:text-sm" />
-                    <button type="submit" disabled={replyBusy || !replyContent.trim()} className="min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">Send</button>
-                  </form>
-                  {replyError ? <div role="alert" className="mt-2 text-xs text-danger">{replyError}</div> : null}
-                </div>
-              ) : null}
-              {composerMode === "steer" ? (
-                <div className="rounded-xl border border-line bg-surface p-4">
-                  <div className="text-sm font-medium text-foreground">Steer {selectedSession?.status === "running" ? "· interrupts the live run first" : "· rewrites the queued prompt"}</div>
-                  <form onSubmit={(e) => { e.preventDefault(); void handleSteer(); }} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <input value={steerContent} onChange={(e) => setSteerContent(e.target.value)} placeholder="Redirect this session…" aria-label="Redirect this session" className="flex-1 rounded border border-line bg-raised px-3 py-2 text-base text-foreground placeholder:text-muted sm:text-sm" />
-                    <button type="submit" disabled={steerBusy || !steerContent.trim()} className="min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">Steer</button>
-                    <button type="button" onClick={handleInterrupt} disabled={steerBusy} className="min-h-[44px] rounded border border-danger/40 px-4 py-2 text-sm text-danger disabled:opacity-50">Interrupt</button>
-                  </form>
-                  {steerError ? <div role="alert" className="mt-2 text-xs text-danger">{steerError}</div> : null}
-                </div>
-              ) : null}
-              {composerMode === "chat" ? (
-                <div className="rounded-xl border border-line bg-surface p-4">
-                  <div className="text-sm font-medium text-foreground">Room chat · visible to everyone here{members.length > 0 ? ` · ${members.length} here` : ""}</div>
-                  {/* chat mode = terminal session: steer/reply/message all
-                      409 there, so a question becomes a linked follow-up
-                      answered by the same member instead of a type-then-fail loop */}
-                  <div className="mt-3 text-sm text-muted">
-                    This session has ended
-                    {selectedSession ? ` (${selectedSession.status})` : ""}. Ask about it and the same member
-                    answers in a linked follow-up, or resume it as-is.
-                  </div>
-                  <form onSubmit={(e) => { e.preventDefault(); void handleFollowup(); }} className="mt-3 flex flex-col gap-2 sm:flex-row">
-                    <input value={followupContent} onChange={(e) => setFollowupContent(e.target.value)} placeholder="Ask about this session…" aria-label="Ask about this session" className="flex-1 rounded border border-line bg-raised px-3 py-2 text-base text-foreground placeholder:text-muted sm:text-sm" />
-                    <button type="submit" disabled={followupBusy || !followupContent.trim() || !selectedSession} className="min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">Ask the room</button>
-                  </form>
-                  {followupError ? <div role="alert" className="mt-2 text-xs text-danger">{followupError}</div> : null}
-                  <button type="button" onClick={() => void handleResume()} disabled={resumeBusy || !selectedSession} className="mt-3 min-h-[44px] rounded bg-accent px-4 py-2 text-sm text-background disabled:opacity-50">
-                    {resumeBusy ? "Resuming…" : "Resume this session"}
-                  </button>
-                  {resumeError ? <div role="alert" className="mt-2 text-xs text-danger">{resumeError}</div> : null}
-                </div>
-              ) : null}
             </div>
             <SessionInspector open={Boolean(inspectorNode)} onClose={handleCloseInspector} session={selectedSession} events={mergedEvents} selectedNode={inspectorNode} contextLoading={inspectorContextLoading} onConfigChange={handleNodeConfigChange} />
+            <Sheet
+              open={sheet === "diagram"}
+              onClose={() => setSheet(null)}
+              title="Session diagram"
+              description={selectedSession ? `${selectedSession.task.member} · ${selectedSession.status}` : undefined}
+              width="xl"
+            >
+              <div className="space-y-4">
+                <NodePalette onSelect={handleAddAgent} />
+                <ErrorBoundary>
+                  <SocietyDiagram
+                    selectedSessionId={selectedSessionId}
+                    mode={mode}
+                    onNodeClick={handleNodeClick}
+                    selectedNodeId={selectedNodeId}
+                    draftNodes={drafts.draftNodes}
+                    draftEdges={drafts.draftEdges}
+                    onDraftDrop={drafts.addDraftNode}
+                    onDraftConnect={drafts.connectDraft}
+                    onDraftNodesChange={drafts.applyDraftChanges}
+                  />
+                </ErrorBoundary>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted">Layout</span>
+                  {(["chain", "fanout", "full"] as const).map((option) => (
+                    <Button
+                      key={option}
+                      size="sm"
+                      variant={mode === option ? "secondary" : "ghost"}
+                      onClick={() => {
+                        if (isDiagramMode(option)) saveDiagramMode(option);
+                        const params = new URLSearchParams(searchParams.toString());
+                        params.set("mode", option);
+                        router.push(`?${params.toString()}`);
+                      }}
+                    >
+                      {option === "full" ? "full DAG" : option}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            </Sheet>
+            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="xl">
+              <ErrorBoundary>
+                <AgentManager />
+              </ErrorBoundary>
+            </Sheet>
             {selectedProjectId ? (
-              <div className="mt-6">
+              <Sheet open={sheet === "workspace"} onClose={() => setSheet(null)} title="Project workspace" description={selectedProjectId} width="lg">
                 <ErrorBoundary>
                   <WorkspacePanel key={selectedProjectId} projectId={selectedProjectId} sessionId={selectedSessionId} />
                 </ErrorBoundary>
-              </div>
+              </Sheet>
             ) : null}
-            <div className="mt-6">
-              <ErrorBoundary>
-                <AgentManager />
-              </ErrorBoundary>
-            </div>
           </div>
         ) : (
           <div className="px-4 pt-4 sm:px-8 sm:pt-8">
-            <div className="mx-auto max-w-2xl">
+            <div className="mx-auto flex max-w-2xl items-center justify-between gap-2">
               {renderSidebarToggle()}
+              <Button variant="ghost" size="sm" onClick={() => setSheet("agents")}>
+                Agents
+              </Button>
             </div>
             <ErrorBoundary>
-              <SessionComposer projects={projects} onCreateSession={handleSelectSession} />
+              <SessionComposer
+                projects={projects}
+                defaultProjectId={composerProjectId}
+                defaultProjectRequest={composerProjectRequest}
+                onCreateSession={handleSelectSession}
+              />
             </ErrorBoundary>
-            <div className="mx-auto mt-6 max-w-2xl">
+            <Sheet open={sheet === "agents"} onClose={() => setSheet(null)} title="Agents" description="The members this workspace can hand work to." width="xl">
               <ErrorBoundary>
                 <AgentManager />
               </ErrorBoundary>
-            </div>
+            </Sheet>
           </div>
         )}
       </main>
+      <ProjectSheet
+        project={projects.find((p) => p.id === openProjectId) ?? null}
+        sessions={projectSessions.id === openProjectId ? projectSessions.sessions : []}
+        sessionsLoading={projectSessions.id === openProjectId ? projectSessions.loading : true}
+        sessionsError={projectSessions.id === openProjectId ? projectSessions.error : null}
+        onClose={() => setOpenProjectId(null)}
+        onAskAtlas={(projectId) => {
+          setComposerProjectId(projectId);
+          setComposerProjectRequest((r) => r + 1);
+          setOpenProjectId(null);
+          handleCloseSession();
+        }}
+        onSelectSession={(sessionId) => {
+          const projectId = openProjectId ?? undefined;
+          setOpenProjectId(null);
+          handleSelectSession(sessionId, projectId);
+        }}
+      />
+      <OnboardingTour onOpenChange={setTourOpen} screenKey={selectedSessionId ?? "composer"} />
       </div>
   );
 }

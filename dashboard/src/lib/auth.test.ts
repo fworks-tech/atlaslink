@@ -63,6 +63,17 @@ describe("auth change notifications", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it("reparses storage after a transient read failure instead of serving the cached null", () => {
+    saveAuth("jwt-1", "a@b.c", "usr-1");
+    expect(loadAuth()).toEqual({ jwt: "jwt-1", email: "a@b.c", userId: "usr-1" });
+    const getItem = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    expect(loadAuth()).toBeNull();
+    getItem.mockRestore();
+    expect(loadAuth()).toEqual({ jwt: "jwt-1", email: "a@b.c", userId: "usr-1" });
+  });
+
   it("keeps loadAuth null without storage access", () => {
     const getItem = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
       throw new Error("blocked");

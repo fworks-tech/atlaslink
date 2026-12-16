@@ -1,5 +1,10 @@
 # Agenthood integration audit — Atlaslink
 
+> Historical snapshot (2026-11-20). Since superseded in part: the dependency
+> is now `agenthood@^4.5.1` and CI runs `doctor` + `verify --strict`
+> (.github/workflows/ci.yml). Findings F1/F5 below are resolved; the rest
+> describes the state at audit time.
+
 Date: 2026-11-20
 Scope: `.agenthood/`, `agenthood` npm dependency, `AGENTS.md`, CI, and runtime integration in `src/`.
 

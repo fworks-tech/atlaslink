@@ -69,7 +69,7 @@ jobs:
 
   # Dashboard (M4) quality gates. The dashboard is a separate package with its
   # own lockfile; lint + typecheck are the per-branch gates the milestone
-  # breakdown (docs/tasks/m4-live-dashboard.md) commits to.
+  # breakdown (docs/archive/tasks/m4-live-dashboard.md) commits to.
   dashboard:
     runs-on: ubuntu-latest
     steps:

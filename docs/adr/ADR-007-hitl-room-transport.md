@@ -54,7 +54,7 @@ short poll of `GET /sessions/:id/room/members`. No token ever reaches the
 client bundle; no new protocol for the dashboard to speak.
 
 ## References
-- Issue #76; `docs/spec/m5-hitl-room.md`; `docs/tasks/m5-hitl-room.md`.
+- Issue #76; `docs/spec/m5-hitl-room.md`; `docs/archive/tasks/m5-hitl-room.md`.
 - ADR-002 (read-only projection), ADR-003, ADR-004, ADR-006.
 - fx.sh `https://fx.sh/`, `https://fx.sh/llms.txt`,
   `https://github.com/vercel-labs/fx`.

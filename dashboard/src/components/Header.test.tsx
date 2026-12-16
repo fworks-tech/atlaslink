@@ -1,10 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
-import { MantineProvider } from "@mantine/core";
 import Header from "./Header";
 import type { Notification } from "@/lib/types";
 
-// jsdom has no matchMedia — stub for MantineProvider color-scheme detection
+// jsdom has no matchMedia — the theme toggle reads it on mount
 if (typeof window.matchMedia === "undefined") {
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -48,11 +47,7 @@ function seed(pathname: string) {
 }
 
 function renderHeader() {
-  return render(
-    <MantineProvider>
-      <Header />
-    </MantineProvider>,
-  );
+  return render(<Header />);
 }
 
 afterEach(() => {
@@ -68,13 +63,26 @@ describe("Header My Atlas / identity", () => {
     expect(link.getAttribute("href")).toBe("/login");
   });
 
-  it("shows the signed-in email with sign-out instead", async () => {
+  it("opens the account sheet and signs out from it", async () => {
     seed("/");
     authMock.mockReturnValue({ session: { jwt: "j", email: "a@b.c", userId: "u" }, signOut });
     renderHeader();
-    expect(screen.getByRole("button", { name: /a@b\.c/ }).textContent).toMatch(/sign out/);
     fireEvent.click(screen.getByRole("button", { name: /a@b\.c/ }));
+    const sheet = screen.getByRole("dialog", { name: "Account" });
+    expect(sheet.textContent).toContain("a@b.c");
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(signOut).toHaveBeenCalled();
+  });
+
+  it("links the costs page only for signed-in readers", async () => {
+    seed("/");
+    authMock.mockReturnValue({ session: null, signOut });
+    const { unmount } = renderHeader();
+    expect(screen.queryByRole("link", { name: "Costs" })).toBeNull();
+    unmount();
+    authMock.mockReturnValue({ session: { jwt: "j", email: "a@b.c", userId: "u" }, signOut });
+    renderHeader();
+    expect(screen.getByRole("link", { name: "Costs" }).getAttribute("href")).toBe("/cost");
   });
 });
 
@@ -93,6 +101,6 @@ describe("Header notification bell", () => {
     renderHeader();
     fireEvent.click(screen.getByRole("button", { name: /notifications, 1 unread/i }));
     fireEvent.click(screen.getByRole("menuitem", { name: /hey you/ }));
-    expect(pushFn).toHaveBeenCalledWith("/?session=ses-1");
+    expect(pushFn).toHaveBeenCalledWith("/atlas?session=ses-1");
   });
 });

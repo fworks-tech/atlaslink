@@ -1,17 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { loadAuth, clearAuth, subscribeAuth, type AuthSession } from "@/lib/auth";
 
-/** Auth state synced to the stored JWT — re-renders on save/clear/401-invalidate. */
+/** Auth state synced to the stored JWT. useSyncExternalStore keeps SSR and the browser snapshot aligned. */
 export function useAuth(): { session: AuthSession | null; signOut: () => void } {
-  const [session, setSession] = useState<AuthSession | null>(() => loadAuth());
-
-  useEffect(() => {
-    const sync = () => setSession(loadAuth());
-    sync();
-    return subscribeAuth(sync);
-  }, []);
-
+  const session = useSyncExternalStore(subscribeAuth, loadAuth, () => null);
   return { session, signOut: clearAuth };
 }

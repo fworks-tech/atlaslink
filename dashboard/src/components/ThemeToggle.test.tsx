@@ -9,12 +9,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("ThemeToggle", () => {
-  it("starts from system preference when nothing is stored", () => {
+  it("starts on the identity palette when nothing is stored", () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
     render(<ThemeToggle />);
     const btn = screen.getByRole("button", { name: "Toggle theme" });
-    expect(btn.getAttribute("title")).toBe("theme: light");
-    expect(btn.getAttribute("aria-pressed")).toBe("true");
+    expect(btn.getAttribute("title")).toBe("theme: dark");
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("starts from the stored theme and toggles + persists", () => {
@@ -46,6 +46,27 @@ describe("ThemeToggle", () => {
     fireEvent.click(button);
     expect(button.getAttribute("aria-pressed")).toBe("true");
   });
+
+  // last in this file: a failed persistence write makes the in-memory
+  // theme authoritative for the rest of the module's lifetime, by design
+  it("keeps the chosen theme when persisting it fails", () => {
+    window.localStorage.setItem("atlaslink:ui:theme", JSON.stringify("dark"));
+    const { unmount } = render(<ThemeToggle />);
+    const first = screen.getByRole("button", { name: "Toggle theme" });
+    expect(first.getAttribute("title")).toBe("theme: dark");
+    // a blocked store: the write throws (uiPrefs swallows it), storage
+    // keeps the old value, but the applied theme must stay authoritative
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    fireEvent.click(first);
+    setItem.mockRestore();
+    expect(first.getAttribute("title")).toBe("theme: light");
+    expect(JSON.parse(window.localStorage.getItem("atlaslink:ui:theme")!)).toBe("dark");
+    unmount();
+    render(<ThemeToggle />);
+    expect(screen.getByRole("button", { name: "Toggle theme" }).getAttribute("title")).toBe("theme: light");
+  });
 });
 
 describe("applyTheme", () => {
@@ -66,9 +87,9 @@ describe("resolveInitialTheme", () => {
     expect(resolveInitialTheme()).toBe("light");
   });
 
-  it("falls back to system preference, defaulting to dark", () => {
+  it("ignores the system preference and falls back to dark", () => {
     window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
-    expect(resolveInitialTheme()).toBe("light");
+    expect(resolveInitialTheme()).toBe("dark");
     window.matchMedia = vi.fn().mockReturnValue({ matches: false }) as unknown as typeof window.matchMedia;
     expect(resolveInitialTheme()).toBe("dark");
   });

@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { useSessions } from "@/hooks/useSessions";
 import { useEvents } from "@/hooks/useEvents";
 import { StatusBadge } from "@/components/StatusBadge";
+import { ApprovalInbox } from "@/components/ApprovalInbox";
+import { Button, EmptyState, Field } from "@/components/ui";
 import { withLiveUpdates } from "@/lib/sessionProjection";
 import type { Project, Session } from "@/lib/types";
 
@@ -49,14 +51,20 @@ export function Sidebar({
   projects,
   projectsLoading,
   projectsError,
+  inboxError,
+  onRetryInbox,
   onCreateProject,
+  onOpenProject,
   selectedSessionId,
   onSelectSession,
 }: {
   projects: Project[];
   projectsLoading: boolean;
   projectsError: string | null;
+  inboxError?: string | null;
+  onRetryInbox?: () => void;
   onCreateProject: (name: string) => Promise<Project | null>;
+  onOpenProject?: (projectId: string) => void;
   selectedSessionId?: string;
   onSelectSession: (id: string) => void;
 }) {
@@ -112,28 +120,49 @@ export function Sidebar({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
-        <span className="text-xs font-medium uppercase tracking-widest text-muted">Projects</span>
-        <button
-          onClick={() => setShowNewProject(!showNewProject)}
-          aria-label="Create project"
-          className="text-muted hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface rounded-sm"
+      <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+        <span className="text-[10px] font-medium uppercase tracking-widest text-muted">Projects</span>
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={showNewProject ? "Cancel new project" : "Create project"}
+          aria-expanded={showNewProject}
+          onClick={() => {
+            setShowNewProject(!showNewProject);
+            setCreateError(null);
+          }}
         >
-          +
-        </button>
+          {showNewProject ? "Cancel" : "+ New"}
+        </Button>
+      </div>
+
+      <div className="border-b border-line empty:hidden">
+        <ApprovalInbox onSelect={onSelectSession} />
       </div>
 
       {showNewProject && (
-        <form onSubmit={handleCreateProject} className="border-b border-line px-4 py-3">
-          <input
+        <form
+          onSubmit={handleCreateProject}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setShowNewProject(false);
+          }}
+          className="space-y-2 border-b border-line px-4 py-3"
+        >
+          <Field
+            label="Project name"
+            hideLabel
             autoFocus
             value={newProjectName}
             onChange={(e) => setNewProjectName(e.target.value)}
             placeholder="Project name"
             maxLength={200}
-            className="w-full rounded-md border border-line bg-raised px-2.5 py-1.5 text-sm text-foreground outline-none placeholder:text-muted/70 focus:border-accent/50"
+            error={createError}
           />
-          {createError && <p className="mt-1 text-xs text-danger">{createError}</p>}
+          <div className="flex justify-end">
+            <Button type="submit" variant="primary" size="sm">
+              Create
+            </Button>
+          </div>
         </form>
       )}
 
@@ -149,24 +178,49 @@ export function Sidebar({
             ))}
           </div>
         ) : projectsError ? (
-          <p className="px-2 py-4 text-xs text-danger">{projectsError}</p>
+          <p role="alert" className="px-2 py-4 text-xs text-danger">{projectsError}</p>
         ) : (
           <>
+            {inboxError ? (
+              <div role="alert" className="px-2 py-2 text-xs text-danger">
+                {`Couldn't prepare the inbox (${inboxError}).`}
+                {onRetryInbox ? (
+                  <button type="button" onClick={() => onRetryInbox()} className="ml-2 underline">
+                    Retry
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {projects.map((project) => {
               const projectSessions = projectMap.get(project.id) ?? [];
               const groups = groupByDate(projectSessions);
               const expanded = expandedProjects.has(project.id);
 
               return (
-                <div key={project.id} className="mb-1">
-                  <button
-                    onClick={() => toggle(project.id)}
-                    className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground hover:bg-raised transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                  >
-                    <span className="text-muted text-xs">{expanded ? "▼" : "▶"}</span>
-                    <span className="truncate">{project.name}</span>
-                    <span className="ml-auto font-mono text-xs text-muted">{projectSessions.length}</span>
-                  </button>
+                <div key={project.id} className="group mb-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => toggle(project.id)}
+                      aria-expanded={expanded}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                    >
+                      <span className="text-xs text-muted">{expanded ? "▼" : "▶"}</span>
+                      <span className="truncate">{project.name}</span>
+                      <span className="ml-auto font-mono text-xs text-muted">{projectSessions.length}</span>
+                    </button>
+                    {onOpenProject ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Open ${project.name}`}
+                        title="Open project"
+                        className="shrink-0 px-2"
+                        onClick={() => onOpenProject(project.id)}
+                      >
+                        ⤢
+                      </Button>
+                    ) : null}
+                  </div>
                   {expanded && (
                     <div className="ml-3">
                       {Array.from(groups.entries()).map(([label, items]) => (
@@ -199,9 +253,11 @@ export function Sidebar({
             )}
 
             {projects.length === 0 && unassigned.length === 0 && (
-              <p className="px-2 py-8 text-center text-xs text-muted">
-                No sessions yet. Create a project or start a task.
-              </p>
+              <EmptyState
+                className="mx-2 my-4 border-0 px-3 py-6"
+                title="No sessions yet"
+                body="Start a task and it lands here, grouped by project."
+              />
             )}
           </>
         )}

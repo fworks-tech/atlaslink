@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { getTasks } from "@/lib/api";
 import type { Session } from "@/lib/types";
+import { Badge } from "@/components/ui";
 
 const POLL_MS = 15000;
 const MAX_ROWS = 3;
@@ -56,11 +57,12 @@ export function ApprovalInbox({ onSelect }: { onSelect: (sessionId: string) => v
   return (
     <section
       aria-label={`Approval inbox: ${waiting.length} session${waiting.length === 1 ? "" : "s"} waiting`}
-      className="overflow-hidden rounded-xl border border-accent/25 bg-accent/5"
+      className="overflow-hidden border-b border-line bg-gold/[0.04]"
     >
-      <div className="flex items-center gap-2 border-b border-accent/15 px-4 py-2 text-xs uppercase tracking-widest text-accent">
-        <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden="true" />
-        waiting for you · {waiting.length}
+      <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+        <Badge tone="gold" dot>
+          waiting on you · {waiting.length}
+        </Badge>
       </div>
       <ul className="divide-y divide-line">
         {visible.map((s) => (
@@ -68,7 +70,7 @@ export function ApprovalInbox({ onSelect }: { onSelect: (sessionId: string) => v
             <button
               type="button"
               onClick={() => onSelect(s.sessionId)}
-              className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm hover:bg-line"
+              className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
               <span className="shrink-0 rounded bg-raised px-2 py-0.5 text-[11px] text-muted">
                 {s.nextStep?.member ?? s.task.member}

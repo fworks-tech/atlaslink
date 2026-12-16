@@ -55,6 +55,11 @@ export async function runSession(params: {
   resume?: { checkpointId: string; reply: string }
   /** Map a custom agent name to its canonical base member before the run. */
   resolveMember?: (memberName: string) => Promise<string>
+  /** Authorized project-memory block appended to the task prompt. */
+  contextSuffix?: string
+  /** Fires once the prompt has been handed to the runner — the point at
+   * which injected context was actually delivered (never on setup failure). */
+  onPromptDelivered?: () => void
   createApp?: (params: {
     config: LLMConfig
     projectRoot: string
@@ -114,8 +119,26 @@ export async function runSession(params: {
       const path = (value as { path?: unknown } | null)?.path
       return typeof path === 'string' ? path : undefined
     }
+    // run.started carries the full prompt (including private project
+    // memories) onto the tenant-wide event stream. The event text is
+    // already redacted by agenthood, so strip the injected tail from the
+    // REDACTED text instead of substituting the raw stored prompt —
+    // substituting would unmask anything redaction had covered.
+    const stripInjectedTail = (task: string): string => {
+      if (!params.contextSuffix && !params.hostWrites) return task
+      let out = task
+      const markers = [
+        ...(params.contextSuffix ? [`\n\n${params.contextSuffix}`, '\n\n[Project memories — reference context'] : []),
+        ...(params.hostWrites ? [`\n\n${WORKSPACE_WRITE_PROTOCOL}`, `\n\n${WORKSPACE_WRITE_PROTOCOL.split('\n')[0]}`] : []),
+      ]
+      for (const marker of markers) {
+        const at = out.lastIndexOf(marker)
+        if (at >= 0) out = out.slice(0, at)
+      }
+      return out
+    }
     const forwardEvent = (event: RunEvent): void => {
-      params.onEvent?.(event)
+      params.onEvent?.(event.type === 'run.started' ? { ...event, task: stripInjectedTail(event.task) } : event)
       if (event.type === 'tool.called' && !allowedTools.has(event.name)) {
         app.events.emit({
           type: 'tool.denied',
@@ -157,15 +180,19 @@ export async function runSession(params: {
     const runMember = params.resolveMember ? await params.resolveMember(params.session.task.member) : params.session.task.member
     // settled values, never rejections: the raw promise keeps exactly one
     // consumer (this chain), so the post-abort orphan cannot go unhandled
-    const prompt = params.hostWrites
-      ? `${params.session.task.prompt}\n\n${WORKSPACE_WRITE_PROTOCOL}`
+    const basePrompt = params.contextSuffix
+      ? `${params.session.task.prompt}\n\n${params.contextSuffix}`
       : params.session.task.prompt
+    const prompt = params.hostWrites
+      ? `${basePrompt}\n\n${WORKSPACE_WRITE_PROTOCOL}`
+      : basePrompt
     const run = app.runner
       .runMemberTask(runMember, prompt, config, resume)
       .then(
         (res) => ({ aborted: false as const, ok: true as const, res }),
         (err) => ({ aborted: false as const, ok: false as const, err }),
       )
+    params.onPromptDelivered?.()
     const aborted = new Promise<{ aborted: true }>((resolve) => {
       if (controller.signal.aborted) resolve({ aborted: true as const })
       else controller.signal.addEventListener('abort', () => resolve({ aborted: true as const }), { once: true })

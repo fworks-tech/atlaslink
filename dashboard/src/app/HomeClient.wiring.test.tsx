@@ -26,6 +26,7 @@ const patchMock = vi.fn();
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
   useSearchParams: () => searchParamsMock(),
+  usePathname: () => "/atlas",
 }));
 
 vi.mock("@/hooks/useProjects", () => ({
@@ -136,16 +137,17 @@ vi.mock("@/components/SessionInspector", () => ({
     ) : null,
 }));
 
-vi.mock("@/components/SessionThread", () => ({
-  SessionThread: ({ assignReceipts }: { assignReceipts?: unknown }) => (
-    <div data-testid="thread" data-has-receipts={assignReceipts ? "true" : "false"} />
-  ),
-}));
 vi.mock("@/components/SessionComposer", () => ({
   SessionComposer: () => null,
 }));
 vi.mock("@/components/Sidebar", () => ({
-  Sidebar: () => <div data-testid="sidebar-content">sidebar-stub</div>,
+  Sidebar: ({ onSelectSession }: { onSelectSession: (id: string) => void }) => (
+    <div data-testid="sidebar-content">
+      <button data-testid="select-ses2" onClick={() => onSelectSession("ses-9")}>
+        select-ses2
+      </button>
+    </div>
+  ),
 }));
 vi.mock("@/components/ErrorBoundary", () => ({
   ErrorBoundary: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -182,6 +184,11 @@ function seed(params: string) {
     patchSessionStatus: patchMock,
   });
   eventsMock.mockReturnValue({ events: [] });
+}
+
+/** The diagram lives behind a sheet since ADR-015: open it before touching nodes. */
+function openDiagram(): void {
+  fireEvent.click(screen.getByRole("button", { name: "Diagram" }));
 }
 
 function seedRoom(params: string) {
@@ -252,6 +259,7 @@ describe("HomeClient inspector wiring", () => {
   it("passes ?node= through to the diagram and opens the inspector on click", () => {
     seed("session=ses-1&node=ses-1::reasoning::0");
     render(<HomeClient />);
+    openDiagram();
     expect(screen.getByTestId("diagram").getAttribute("data-node")).toBe("ses-1::reasoning::0");
     expect(screen.queryByTestId("inspector")).toBeNull();
     fireEvent.click(screen.getByTestId("click-node"));
@@ -262,6 +270,7 @@ describe("HomeClient inspector wiring", () => {
   it("closing the inspector clears ?node= but keeps the session", () => {
     seed("session=ses-1&node=n-1");
     render(<HomeClient />);
+    openDiagram();
     fireEvent.click(screen.getByTestId("click-node"));
     expect(screen.getByTestId("inspector")).toBeDefined();
     fireEvent.click(screen.getByTestId("close-inspector"));
@@ -269,13 +278,14 @@ describe("HomeClient inspector wiring", () => {
     expect(screen.queryByTestId("inspector")).toBeNull();
   });
 
-  it("switching sessions drops stale ?node= and closes the inspector", () => {
-    seed("session=ses-1&node=n-1");
+  it("switching sessions from the sidebar drops stale ?node= and closes the inspector", () => {
+    seedRoom("session=ses-1&node=n-1");
     render(<HomeClient />);
+    openDiagram();
     fireEvent.click(screen.getByTestId("click-node"));
     expect(screen.getByTestId("inspector")).toBeDefined();
     fireEvent.click(screen.getByTestId("select-ses2"));
-    expect(routerPush).toHaveBeenCalledWith("?session=ses-2&project=p-1");
+    expect(routerPush).toHaveBeenCalledWith("?session=ses-9");
     expect(screen.queryByTestId("inspector")).toBeNull();
   });
 
@@ -304,6 +314,7 @@ describe("HomeClient inspector wiring", () => {
       events: [{ eventId: 9, type: "reasoning", correlationId: "cor-7", step: 2, content: "live" }],
     });
     render(<HomeClient />);
+    openDiagram();
     fireEvent.click(screen.getByTestId("click-node"));
     // 2 hydrated member events win over the 1 live-stream event
     expect(screen.getByTestId("inspector").getAttribute("data-events")).toBe("2");
@@ -353,6 +364,14 @@ describe("HomeClient room wiring", () => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Interrupt" })).not.toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "Interrupt" }));
     await vi.waitFor(() => expect(cancelMock).toHaveBeenCalledWith("ses-1"));
+  });
+
+  it("keeps the live-chat composer reachable beside steer on a running session", () => {
+    seedRoom("session=ses-1");
+    render(<HomeClient />);
+    expect(screen.getByLabelText("Redirect this session")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Interrupt" })).toBeDefined();
+    expect(screen.getByLabelText("Room chat message")).toBeDefined();
   });
 
   it("shows one contextual composer per session state", () => {
@@ -494,11 +513,12 @@ describe("HomeClient room wiring", () => {
     expect(patchMock).toHaveBeenCalledWith("ses-1", "failed");
   });
 
-  it("shows the room presence count in the chat header", () => {
+  it("shows the room presence count in the room header", () => {
     seedRoom("session=ses-7");
     presenceMock.mockReturnValue({ members: [{ name: "a" }, { name: "b" }] });
     render(<HomeClient />);
-    expect(screen.getByText(/2 here/)).toBeDefined();
+    // the room header counts the humans presence reports, not just the self entry
+    expect(screen.getByText(/2 humans/)).toBeDefined();
   });
 
   it("shows a sessions load error with retry", async () => {
@@ -523,6 +543,7 @@ describe("HomeClient room wiring", () => {
     eventsMock.mockReturnValue({ events: [] });
     const { rerender } = render(<HomeClient />);
     await vi.waitFor(() => expect(hydrateMock).toHaveBeenCalledWith("ses-9"));
+    openDiagram();
     fireEvent.click(screen.getByTestId("click-node"));
     const inspector = screen.getByTestId("inspector");
     expect(inspector.getAttribute("data-session")).toBe("");
@@ -540,6 +561,7 @@ describe("HomeClient room wiring", () => {
     sessionsMock.mockReturnValue({ sessions: [], loading: false, error: "boom", refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
+    openDiagram();
     fireEvent.click(screen.getByTestId("click-node"));
     const inspector = screen.getByTestId("inspector");
     expect(inspector.getAttribute("data-session")).toBe("");
@@ -556,7 +578,7 @@ describe("HomeClient room wiring", () => {
     render(<HomeClient />);
     await vi.waitFor(() => expect(screen.getByText(/That room is no longer available/)).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
-    expect(routerPush).toHaveBeenCalledWith("/");
+    expect(routerPush).toHaveBeenCalledWith("/atlas");
   });
 
   it("dismiss hides the sessions error banner until reload", async () => {
@@ -587,14 +609,18 @@ describe("HomeClient room wiring", () => {
     sessionsMock.mockReturnValue({ sessions: [], loading: true, error: null, refresh: refreshMock, hydrateSession: hydrateMock });
     eventsMock.mockReturnValue({ events: [] });
     render(<HomeClient />);
+    openDiagram();
     fireEvent.click(screen.getByTestId("click-node"));
     expect(screen.getByTestId("inspector").getAttribute("data-loading")).toBe("true");
   });
 
-  it("labels the diagram mode select", () => {
+  it("offers the three diagram layouts inside the sheet", () => {
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    expect(screen.getByLabelText("Diagram")).toBeDefined();
+    openDiagram();
+    expect(screen.getByRole("button", { name: "chain" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "fanout" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "full DAG" })).toBeDefined();
   });
 
   it("confirms link copies and reports failures", async () => {
@@ -603,12 +629,12 @@ describe("HomeClient room wiring", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     try {
       render(<HomeClient />);
-      fireEvent.click(screen.getByRole("button", { name: "copy link" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
       await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
-      await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copied!"));
+      await vi.waitFor(() => expect(screen.getByRole("button", { name: "Copied" })).toBeDefined());
       writeText.mockRejectedValueOnce(new Error("denied"));
-      fireEvent.click(screen.getByRole("button", { name: "copy link" }));
-      await vi.waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Copy failed"));
+      fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+      await vi.waitFor(() => expect(screen.getByRole("button", { name: "Copy failed" })).toBeDefined());
     } finally {
       // jsdom ships no clipboard — restore the absence
       Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
@@ -721,6 +747,16 @@ describe("HomeClient sidebar drawer", () => {
     expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("closed");
   });
 
+  it("does not close the sidebar when Escape closes an open sheet", () => {
+    seedRoom("session=ses-1");
+    render(<HomeClient />);
+    expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("open");
+    openDiagram();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("diagram")).toBeNull();
+    expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("open");
+  });
+
   it("closes on backdrop tap on phones", () => {
     mobileViewport = true;
     seedRoom("session=ses-1");
@@ -739,7 +775,7 @@ describe("HomeClient sidebar drawer", () => {
     expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("open");
     fireEvent.click(screen.getByTestId("select-ses2"));
     expect(document.querySelector("#sidebar")?.getAttribute("data-state")).toBe("closed");
-    expect(routerPush).toHaveBeenCalledWith("?session=ses-2");
+    expect(routerPush).toHaveBeenCalledWith("?session=ses-9");
   });
 
   it("keeps the drawer open on session selection on desktop", () => {
@@ -792,7 +828,7 @@ describe("HomeClient mobile room", () => {
   it("gives the room-exit button a 44px touch target", () => {
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    expect(screen.getByRole("button", { name: /back to composer/i }).className).toMatch(/min-h-\[44px\]/);
+    expect(screen.getByRole("button", { name: /new session/i }).className).toMatch(/min-h-\[44px\]/);
   });
 
   it("gives the send button a 44px touch target", () => {
@@ -802,9 +838,10 @@ describe("HomeClient mobile room", () => {
     expect(screen.getByRole("button", { name: "Send" }).className).toMatch(/min-h-\[44px\]/);
   });
 
-  it("exposes palette agents as tap targets in the room", () => {
+  it("exposes palette agents as tap targets in the diagram sheet", () => {
     seedRoom("session=ses-1");
     render(<HomeClient />);
+    openDiagram();
     expect(screen.getByRole("button", { name: /add tool node/i })).toBeDefined();
   });
 });
@@ -816,67 +853,27 @@ describe("HomeClient delivery receipts", () => {
     replyMock.mockResolvedValue({ ok: true, session: {}, resumedSession: { sessionId: "ses-10" } });
   });
 
-  it("hands the thread a receipt assigner once a session is selected", () => {
+  it("renders the room once a session is selected", () => {
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    expect(screen.getByTestId("thread").getAttribute("data-has-receipts")).toBe("true");
+    expect(screen.getByTestId("room-view")).toBeDefined();
   });
 
-  it("shows the provider badge for sessions with a tweak, hides it otherwise", () => {
+  it("keeps the session toolbar to the actions a reader needs", () => {
     seedRoom("session=ses-1");
-    sessionsMock.mockReturnValue({
-      loading: false,
-      error: null,
-      hydrateSession: hydrateMock,
-      refresh: refreshMock,
-      sessions: [
-        {
-          sessionId: "ses-1",
-          correlationId: "cor-1",
-          status: "running",
-          version: 1,
-          projectId: "p-1",
-          task: { member: "the-mediator", prompt: "review PR" },
-          tweaks: { provider: "groq", member: { model: "mixtral-8x7b" } },
-        },
-        {
-          sessionId: "ses-2",
-          correlationId: "cor-2",
-          status: "queued",
-          version: 1,
-          task: { member: "the-mediator", prompt: "second" },
-        },
-      ],
-    });
     render(<HomeClient />);
-    expect(screen.getByTestId("session-provider-badge").textContent).toBe("groq · mixtral-8x7b");
-  });
-
-  it("hides the provider badge for a session without tweaks", () => {
-    seedRoom("session=ses-2");
-    sessionsMock.mockReturnValue({
-      loading: false,
-      error: null,
-      hydrateSession: hydrateMock,
-      refresh: refreshMock,
-      sessions: [
-        {
-          sessionId: "ses-2",
-          correlationId: "cor-2",
-          status: "queued",
-          version: 1,
-          task: { member: "the-mediator", prompt: "second" },
-        },
-      ],
-    });
-    render(<HomeClient />);
+    // the provider, model and raw session id moved into the diagram sheet:
+    // the toolbar no longer competes with the room for attention
     expect(screen.queryByTestId("session-provider-badge")).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Diagram" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Agents" })).toBeDefined();
   });
 
-  it("passes no assigner in the composer view", () => {
+  it("shows no room in the composer view", () => {
     seed("");
     render(<HomeClient />);
-    expect(screen.queryByTestId("thread")).toBeNull();
+    expect(screen.queryByTestId("room-view")).toBeNull();
   });
 });
 
@@ -904,7 +901,7 @@ describe("HomeClient typing indicator", () => {
       { sessionId: "ses-1", name: "Ana", typing: true, at },
     ]);
     render(<HomeClient />);
-    expect(await screen.findByTestId("typing-indicator")).toHaveTextContent("Ana, Bob are typing…");
+    expect(await screen.findByTestId("typing-indicator")).toHaveTextContent("Ana and Bob are typing…");
   });
 
   it("ignores heartbeats for other sessions", () => {
@@ -985,50 +982,53 @@ describe("HomeClient ui prefs", () => {
     seedRoom(`q=${q}`);
     render(<HomeClient />);
     expect(routerReplace).not.toHaveBeenCalled();
-    expect(screen.getByText(/The room, live/)).toBeDefined();
+    expect(screen.getByTestId("room-view")).toBeDefined();
   });
 
   it("saving flows through session selection into the next fresh visit", () => {
     seedRoom("session=ses-1");
     const first = render(<HomeClient />);
     fireEvent.click(screen.getByTestId("select-ses2"));
-    expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBe(JSON.stringify({ session: "ses-2" }));
+    expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBe(JSON.stringify({ session: "ses-9" }));
     first.unmount();
     vi.clearAllMocks();
     seed("");
     render(<HomeClient />);
-    expect(routerReplace).toHaveBeenCalledWith("?session=ses-2");
+    expect(routerReplace).toHaveBeenCalledWith("?session=ses-9");
   });
 
   it("back-to-composer clears the stored session", () => {
     window.localStorage.setItem("atlaslink:ui:last-session", JSON.stringify({ session: "ses-1", project: "p-1" }));
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    fireEvent.click(screen.getByRole("button", { name: /back to composer/i }));
+    fireEvent.click(screen.getByRole("button", { name: /new session/i }));
     expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBeNull();
-    expect(routerPush).toHaveBeenCalledWith("/");
+    expect(routerPush).toHaveBeenCalledWith("/atlas");
   });
 
   it("defaults the diagram mode from the stored preference", () => {
     window.localStorage.setItem("atlaslink:ui:diagram-mode", JSON.stringify("chain"));
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    expect((screen.getByLabelText("Diagram") as HTMLSelectElement).value).toBe("chain");
+    openDiagram();
+    const chain = screen.getByRole("button", { name: "chain" });
+    expect(chain.className).toContain("bg-raised");
   });
 
-  it("stores the diagram mode when the select changes", () => {
+  it("stores the diagram mode when a layout is picked", () => {
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    fireEvent.change(screen.getByLabelText("Diagram"), { target: { value: "fanout" } });
+    openDiagram();
+    fireEvent.click(screen.getByRole("button", { name: "fanout" }));
     expect(window.localStorage.getItem("atlaslink:ui:diagram-mode")).toBe(JSON.stringify("fanout"));
-    expect(routerPush).toHaveBeenCalledWith(expect.stringContaining("mode=fanout"));
   });
 
   it("falls back to full on a corrupt stored mode", () => {
     window.localStorage.setItem("atlaslink:ui:diagram-mode", JSON.stringify("grid"));
     seedRoom("session=ses-1");
     render(<HomeClient />);
-    expect((screen.getByLabelText("Diagram") as HTMLSelectElement).value).toBe("full");
+    openDiagram();
+    expect(screen.getByRole("button", { name: "full DAG" }).className).toContain("bg-raised");
   });
 
   it("start-over on a gone shared session clears the stored id so restore cannot loop", async () => {
@@ -1043,6 +1043,6 @@ describe("HomeClient ui prefs", () => {
     await vi.waitFor(() => expect(screen.getByText(/That room is no longer available/)).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Start a new session" }));
     expect(window.localStorage.getItem("atlaslink:ui:last-session")).toBeNull();
-    expect(routerPush).toHaveBeenCalledWith("/");
+    expect(routerPush).toHaveBeenCalledWith("/atlas");
   });
 });

@@ -22,11 +22,12 @@ export const metadata: Metadata = {
     "Atlaslink is an experimental shared workspace where people and AI agents work through tasks together. Built on Agenthood. Ask Atlas, together, live.",
 };
 
-// runs before first paint: stored theme wins, else system preference —
-// keeps the palette from flashing dark on a light user's reload
+// runs before first paint: the stored choice wins, otherwise the identity
+// palette (dark). The OS preference is deliberately not consulted — light is
+// an accommodation the reader opts into, not the first impression (ADR-015).
 const THEME_BOOTSTRAP = `try {
   var s = JSON.parse(localStorage.getItem("atlaslink:ui:theme") || "null");
-  if (s !== "dark" && s !== "light") s = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  if (s !== "dark" && s !== "light") s = "dark";
   var h = document.documentElement;
   h.dataset.theme = s;
   h.setAttribute("data-mantine-color-scheme", s);

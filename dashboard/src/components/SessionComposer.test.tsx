@@ -120,19 +120,43 @@ describe("SessionComposer provider selector", () => {
 });
 
 describe("SessionComposer project requirement", () => {
-  it("disables submit until a project is selected", async () => {
+  it("lands in the inbox without asking, and still requires a project", async () => {
     const projects = [
       { id: "proj-1", name: "alpha", createdAt: new Date().toISOString() },
-      { id: "proj-2", name: "beta", createdAt: new Date().toISOString() },
+      { id: "proj-2", name: "inbox", createdAt: new Date().toISOString() },
     ];
     render(<SessionComposer projects={projects} onCreateSession={vi.fn()} />);
     const select = screen.getByLabelText("project") as HTMLSelectElement;
-    expect(select.value).toBe("");
+    expect(select.value).toBe("proj-2");
     const submit = screen.getByRole("button", { name: /ask atlas/i });
     expect(submit).toBeDisabled();
     fireEvent.change(select, { target: { value: "proj-1" } });
     fireEvent.change(screen.getByPlaceholderText(/review my pull request/i), { target: { value: "do thing" } });
     expect(submit).not.toBeDisabled();
+  });
+
+  it("never preselects an unrelated project when no inbox exists", async () => {
+    const projects = [{ id: "proj-1", name: "alpha", createdAt: new Date().toISOString() }];
+    render(<SessionComposer projects={projects} onCreateSession={vi.fn()} />);
+    const select = screen.getByLabelText("project") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(screen.getByRole("button", { name: /ask atlas/i })).toBeDisabled();
+  });
+
+  it("re-asking from a project sheet resets a manual pick back to that project", () => {
+    const projects = [
+      { id: "proj-a", name: "alpha", createdAt: new Date().toISOString() },
+      { id: "proj-b", name: "beta", createdAt: new Date().toISOString() },
+    ];
+    const { rerender } = render(
+      <SessionComposer projects={projects} defaultProjectId="proj-a" defaultProjectRequest={0} onCreateSession={vi.fn()} />,
+    );
+    const select = screen.getByLabelText("project") as HTMLSelectElement;
+    expect(select.value).toBe("proj-a");
+    fireEvent.change(select, { target: { value: "proj-b" } });
+    expect(select.value).toBe("proj-b");
+    rerender(<SessionComposer projects={projects} defaultProjectId="proj-a" defaultProjectRequest={1} onCreateSession={vi.fn()} />);
+    expect(select.value).toBe("proj-a");
   });
 
   it("submits the selected projectId", async () => {

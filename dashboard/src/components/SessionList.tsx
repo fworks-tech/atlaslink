@@ -157,7 +157,7 @@ export function SessionList({ onSelect }: { onSelect?: (sessionId: string) => vo
         <table className="w-full min-w-[640px] text-left text-sm">
           <tbody>
             {topPad > 0 && (
-              <tr aria-hidden="true">
+              <tr aria-hidden="true" data-testid="virtual-spacer">
                 <td colSpan={5} style={{ height: topPad, padding: 0, border: 0 }} />
               </tr>
             )}
@@ -191,7 +191,7 @@ export function SessionList({ onSelect }: { onSelect?: (sessionId: string) => vo
               </tr>
             ))}
             {bottomPad > 0 && (
-              <tr aria-hidden="true">
+              <tr aria-hidden="true" data-testid="virtual-spacer">
                 <td colSpan={5} style={{ height: bottomPad, padding: 0, border: 0 }} />
               </tr>
             )}

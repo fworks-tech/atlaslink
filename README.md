@@ -7,7 +7,7 @@ work through tasks together. Built on [Agenthood](https://github.com/fworks-tech
 it brings coordination, live progress, human decisions, and agent activity
 into one session.
 
-**[Try the live demo](https://atlas.flabs.tech) · [Read the docs](docs/architecture/README.md) · [Explore Agenthood](https://github.com/fworks-tech/agenthood)**
+**[Open Atlas](https://atlas.flabs.tech/atlas) · [Read the v3.0 release notes](docs/releases/v3.0.0.md) · [Explore the architecture](docs/architecture/README.md) · [Explore Agenthood](https://github.com/fworks-tech/agenthood)**
 
 [![CI](https://github.com/fworks-tech/atlaslink/actions/workflows/ci.yml/badge.svg)](https://github.com/fworks-tech/atlaslink/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -19,25 +19,30 @@ into one session.
 
 ---
 
+## Atlaslink 3.0
+
+Atlaslink is where humans and AI agents work through a task together. Ask once, watch the room coordinate the work, step in when a decision matters, and leave with a durable session, project workspace and reviewable record.
+
+The v3.0 release brings the room, editable workspace, project memory and MCP controls into one product surface. Start with the [release notes](docs/releases/v3.0.0.md), then [open Atlas](https://atlas.flabs.tech/atlas).
+
 ## What is Atlaslink?
 
 Atlaslink is an experimental shared workspace built on **[Agenthood](https://github.com/fworks-tech/agenthood)**, an agent-team runtime: Agenthood is the core/runtime agents run on; Atlaslink is the shared room where people follow, steer, and decide that work. It turns a black-box pipeline into a live, visual flow you can read, debug, and steer. It also gives you a REST + event surface to drive everything programmatically.
 
-## Features
+## What you can do
 
-- **Live diagram-flow composer**: drag agents onto a canvas, wire them together, and watch the execution unfold in real time. The full DAG renders as a society of nodes: reasoning hexagons, tool parallelograms, diamond decisions, and terminal states.
-- **Real-time event bridge**: every agent decision and action streams to the browser over Server-Sent Events with `Last-Event-ID` resume, gap detection, and 15-second pings.
-- **Human-in-the-loop collaboration**: agents ask single questions via `ask_human`, park the session, and resume from your reply. A per-session WebSocket room lets multiple people observe and steer together.
-- **Task, project & GraphQL APIs**: create, list, cancel, reply to, and steer sessions over a bearer-gated REST surface, plus a federated GraphQL plane (`session`, `task`, `insights`, `files`) behind the same auth. Projects group sessions; the event feed is addressable per session or per project.
-- **Event-sourced sessions**: every state change is appended to a durable event store: embedded SQLite by default, Postgres in production (same SQL on both). Sessions survive deploys and cold starts.
-- **LLM spend by agent and day**: per-session provider and model picks, fast-failed when unknown. Spend is rolled up per agent, per day.
-- **Auth & tenancy**: JWT sessions (7-day expiry), SHA-256-hashed API keys, tenant isolation, fail-closed non-loopback binding, and per-user rate limiting.
+- **Enter the room:** watch asks, delegation, tools, decisions and results as a live flow instead of a black-box queue.
+- **Work together:** reply to human-in-the-loop questions, steer a run, approve a decision or interrupt safely.
+- **Keep the work:** projects group sessions with an editable git-backed workspace, diffs, history and human or agent attribution.
+- **Control context:** project memories are persistent, scoped by agent and tracked when they are used.
+- **Connect tools carefully:** configure MCP servers, control tools per agent and audit invocations through a server-owned path.
+- **Review everything:** durable events, resumable streams and honest failed or cancelled states make the record useful after the run.
 
 ## Tech stack
 
 | Layer | Technology |
 |-------|------------|
-| Runtime | Node.js >= 22.14, TypeScript 5.9, tsx |
+| Runtime | Node.js >= 22.14, TypeScript 5.9 (root) / ^6 (dashboard), tsx |
 | HTTP server | Fastify 5, `@fastify/cors`, `@fastify/rate-limit`, `@fastify/websocket` |
 | Database | SQLite default via `better-sqlite3`, Postgres production via `pg`, `pglite` in CI/tests |
 | Event store | Append-only `session_events` (source of truth, ADR-010) + NDJSON agent-run provenance log |
@@ -61,8 +66,8 @@ npm --prefix dashboard run dev   # dashboard on :3001 → http://127.0.0.1:3001
 Visit <http://127.0.0.1:3001> and create your first session. Or skip local setup and open the hosted dashboard at **[atlas.flabs.tech](https://atlas.flabs.tech)**.
 
 > **No LLM key?** `OPENCODE_API_KEY` is the only configured provider
-> (`.agenthood/config.json`). Add another provider entry there. Ollama needs no
-> key and runs fully offline.
+> (`.agenthood/config.json`). Add another provider entry there to enable
+> failover; Ollama, if added, needs no key and runs fully offline.
 
 ## API reference
 
@@ -103,7 +108,7 @@ GraphQL (`/v1/graphql/session`, `/v1/graphql/task`, `/v1/graphql/insights`, `/v1
 curl -X POST http://127.0.0.1:3000/v1/tasks \
   -H 'Content-Type: application/json' \
   -H "Authorization: Bearer $ATLASLINK_API_TOKEN" \
-  -d '{"member":"the-scribe","prompt":"draft a commit message"}'
+  -d '{"member":"scribe","prompt":"draft a commit message"}'
 
 # Stream events
 curl -N http://127.0.0.1:3000/v1/events \
@@ -148,9 +153,10 @@ The dashboard at [atlas.flabs.tech](https://atlas.flabs.tech) is a Next.js app w
 
 ### Oracle Cloud Always Free (retired)
 
-A zero-cost option kept for reference only: VM + Caddy + Docker Compose. Retired
-in [#329](https://github.com/fworks-tech/atlaslink/issues/329); the archived
-guide is [`docs/archive/deploy-oracle-free-tier.md`](docs/archive/deploy-oracle-free-tier.md).
+Retired in [#329](https://github.com/fworks-tech/atlaslink/issues/329) and
+removed from the repo outright after the full migration to AWS; the archived
+guide is kept as historical record only:
+[`docs/archive/deploy-oracle-free-tier.md`](docs/archive/deploy-oracle-free-tier.md).
 
 ## Roadmap
 
@@ -159,7 +165,7 @@ guide is [`docs/archive/deploy-oracle-free-tier.md`](docs/archive/deploy-oracle-
 | **M1: Daemon Core** | Long-running Fastify server, per-task `ApplicationContext`, `RunEventBus` subscription | Shipped |
 | **M2: Event Bridge** | NDJSON `EventLogStore` → `EventBroadcaster` → SSE with resume, gap detection, 15 s ping | Shipped |
 | **M3: Task API** | Bearer-gated `POST/GET /tasks`, cancel, per-session/project SSE, Postgres-backed | Shipped: [spec](docs/spec/m3-task-api.md) |
-| **M4: Live Dashboard** | `SocietyDiagram` (`chain\|fanout\|full` DAG), `SessionInspector`, `awaiting_input` ↔ `user_reply` loop, deep-links, composer overlay | Shipped: [tasks](docs/tasks/m4-live-dashboard.md) |
+| **M4: Live Dashboard** | `SocietyDiagram` (`chain\|fanout\|full` DAG), `SessionInspector`, `awaiting_input` ↔ `user_reply` loop, deep-links, composer overlay | Shipped: [tasks](docs/archive/tasks/m4-live-dashboard.md) |
 | **M5: HITL Room** | Single-question `ask_human` → park → reply → linked resume, WS room, steer/interrupt, approval inbox | Shipped: [spec](docs/spec/m5-hitl-room.md) |
 | **P0: Auth & Tenancy** | JWT sessions + `ak_` API keys, per-tenant isolation, fail-closed bind | Shipped: [ADR-008](docs/adr/ADR-008-auth-and-tenancy.md) |
 | **M5: Federation & Workspace** | Cosmo router + `session/task/insights/files` subgraphs, git-backed workspaces | Shipped: [spec](docs/spec/m5-federation-workspace.md) |

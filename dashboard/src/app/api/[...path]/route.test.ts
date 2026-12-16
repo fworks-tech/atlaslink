@@ -192,6 +192,51 @@ describe("dashboard BFF proxy", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("forwards a bodyless POST without inventing an empty JSON body", async () => {
+    const fetchMock = stubDaemonFetch(() => Response.json({ ok: true, ticket: "t" }));
+
+    const res = await POST(request("http://localhost:3000/api/auth/stream-ticket", { method: "POST" }), ctx("auth", "stream-ticket"));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toBe("http://daemon.test:9999/v1/auth/stream-ticket");
+    // an empty string + application/json is what the daemon rejects as malformed
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).get("content-type")).toBeNull();
+    expect(res.status).toBe(200);
+  });
+
+  it("drops a copied JSON content type when a bodyless POST declares one", async () => {
+    const fetchMock = stubDaemonFetch(() => Response.json({ ok: true, ticket: "t" }));
+
+    const res = await POST(
+      request("http://localhost:3000/api/auth/stream-ticket", { method: "POST", headers: { "content-type": "application/json" } }),
+      ctx("auth", "stream-ticket"),
+    );
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).get("content-type")).toBeNull();
+    expect(res.status).toBe(200);
+  });
+
+  it("still forwards a JSON body when the browser sent one", async () => {
+    const fetchMock = stubDaemonFetch(() => Response.json({ ok: true }));
+
+    await POST(
+      request("http://localhost:3000/api/tasks/ses-1/reply", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reply: "go" }),
+      }),
+      ctx("tasks", "ses-1", "reply")
+    );
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init.body).toBe('{"reply":"go"}');
+    expect(new Headers(init.headers).get("content-type")).toBe("application/json");
+  });
+
   it("keeps stream-ticket issuance protected", async () => {
     const fetchMock = stubDaemonFetch(() => Response.json({ ok: true, ticket: "ticket" }));
 

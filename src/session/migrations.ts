@@ -238,6 +238,14 @@ export const migrations: Migration[] = [
     `,
     down: `DROP TABLE agents;`,
   },
+  {
+    version: 11,
+    name: 'user_profiles',
+    up: `
+      ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT '';
+    `,
+    down: `ALTER TABLE users DROP COLUMN display_name;`,
+  },
 ]
 
 // Advisory lock key serializing the migrate loop across processes; two daemons

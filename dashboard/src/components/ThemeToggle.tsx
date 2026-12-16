@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { IconSun, IconMoonStars } from "@tabler/icons-react";
 import { loadTheme, saveTheme, type Theme } from "@/lib/uiPrefs";
 
@@ -12,22 +12,68 @@ export function applyTheme(theme: Theme): void {
 }
 
 export function resolveInitialTheme(): Theme {
-  const stored = loadTheme();
-  if (stored) return stored;
-  return typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  // identity first: dark unless the reader chose light (ADR-015)
+  return loadTheme() ?? "dark";
+}
+
+// one shared theme for every control (header, menu, account, settings):
+// independent local state left the other controls stale after a toggle
+let currentTheme: Theme | null = null;
+// once this tab has chosen, the in-memory selection is authoritative: a
+// failed persistence write must not resurrect the stale stored value and
+// leave the controls reporting a theme the page is not showing
+let themeAuthoritative = false;
+const themeListeners = new Set<() => void>();
+
+function subscribeTheme(listener: () => void): () => void {
+  themeListeners.add(listener);
+  const onStorage = () => {
+    if (themeAuthoritative) return;
+    const stored = loadTheme();
+    if (stored && stored !== currentTheme) {
+      currentTheme = stored;
+      applyTheme(stored);
+      themeListeners.forEach((l) => l());
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    themeListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+// pure snapshot: no state change or DOM write during render
+function readTheme(): Theme {
+  if (!themeAuthoritative) {
+    const stored = loadTheme();
+    if (stored) return stored;
+  }
+  return currentTheme ?? resolveInitialTheme();
+}
+
+function writeTheme(next: Theme): void {
+  currentTheme = next;
+  saveTheme(next);
+  // the in-memory choice wins only when persistence did not take it —
+  // otherwise a stale stored value would resurrect on the next read and
+  // leave the controls reporting a theme the page is not showing
+  themeAuthoritative = loadTheme() !== next;
+  applyTheme(next);
+  themeListeners.forEach((listener) => listener());
 }
 
 export default function ThemeToggle({ className }: { className?: string }) {
-  // resolved during the first client render; the label/pressed state is
-  // client-only truth, so hydration text drift is suppressed below —
-  // the pre-paint script in layout.tsx already set the right palette on <html>
-  const [theme, setTheme] = useState<Theme>(() => resolveInitialTheme());
+  const theme = useSyncExternalStore(subscribeTheme, readTheme, () => "dark" as Theme);
+
+  // a snapshot can surface an externally stored theme on rerender; apply it
+  // to <html> here so controls never report a theme the page is not showing
+  useEffect(() => {
+    if (document.documentElement.dataset.theme !== theme) applyTheme(theme);
+  }, [theme]);
 
   const toggle = () => {
-    const next: Theme = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    saveTheme(next);
-    applyTheme(next);
+    writeTheme(theme === "dark" ? "light" : "dark");
   };
 
   return (

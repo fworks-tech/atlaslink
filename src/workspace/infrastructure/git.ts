@@ -137,6 +137,28 @@ function assertAllowedTarget(root: string, target: string, rawPath: string): voi
   }
 }
 
+/**
+ * Whether git would ignore `path` in `repo`. Tracked paths are never
+ * reported ignored (`check-ignore` consults the index by default), so a
+ * tracked file stays writable even when a later pattern matches it.
+ *
+ * @throws {Error} on any git failure other than the not-ignored exit code
+ */
+export async function isIgnoredRepoPath(repo: string, path: string): Promise<boolean> {
+  try {
+    // `./` prefix keeps pathspec-magic filenames (":(glob)*") literal
+    await execFileAsync('git', ['-C', repo, `--git-dir=${join(repo, '.git')}`, `--work-tree=${repo}`, 'check-ignore', '-q', '--', `./${path}`], {
+      maxBuffer: MAX_BUFFER,
+      env: gitEnv(),
+    })
+    return true
+  } catch (err) {
+    // git exits 1 when the path is not ignored; anything else is a real failure
+    if ((err as { code?: unknown }).code === 1) return false
+    throw err
+  }
+}
+
 export function resolveAllowedRepoPath(root: string, rawPath: string): string {
   const normalized = rawPath.replace(/\\/g, '/')
   if (!isSafeRepoPath(normalized)) throw new Error(`Path traversal denied: ${JSON.stringify(rawPath)}`)
@@ -437,7 +459,7 @@ function rollbackBatch(targets: BatchTarget[]): void {
  * so a lock found here is stale or from an out-of-contract writer.
  * Best-effort — the original batch error still propagates (#426 review).
  */
-async function resetIndexToHead(repo: string): Promise<void> {
+export async function resetIndexToHead(repo: string): Promise<void> {
   try {
     await git(repo, ['reset', '--mixed', 'HEAD'])
   } catch {
@@ -601,6 +623,41 @@ export async function applySessionWrite(
   })
 }
 
+/** One `ls-tree` entry (mode/type/sha) for `path` at `commit`, or null when absent. Throws on git failure. */
+async function lsTreeEntry(repo: string, commit: string, path: string): Promise<{ type: string; sha: string } | null> {
+  safeRev(commit)
+  safeRepoPath(path)
+  const out = await git(repo, ['ls-tree', commit, '--', `./${path}`], { raw: true })
+  const fields = out.trim().split('\n')[0]?.split(/\s+/) ?? []
+  return fields.length >= 3 ? { type: fields[1], sha: fields[2] } : null
+}
+
+export async function isTrackedAtHead(repo: string, path: string): Promise<boolean> {
+  // a tree entry for a prefix directory is not proof the file is tracked;
+  // a git failure (e.g. unborn HEAD) simply means "not tracked yet"
+  try {
+    return (await lsTreeEntry(repo, 'HEAD', path))?.type === 'blob'
+  } catch {
+    return false
+  }
+}
+
+/** HEAD commit sha, or null on an unborn branch. */
+export async function headSha(repo: string): Promise<string | null> {
+  try {
+    const out = (await git(repo, ['rev-parse', 'HEAD'], { raw: true })).trim()
+    return /^[0-9a-f]{7,40}$/i.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
+
+/** Blob sha of `path` at `commit`, or null when the entry is absent or not a blob. */
+export async function blobShaAt(repo: string, commit: string, path: string): Promise<string | null> {
+  const entry = await lsTreeEntry(repo, commit, path)
+  return entry?.type === 'blob' ? entry.sha : null
+}
+
 /**
  * Reads file content exactly as it exists at a pinned commit, independent
  * of what later writes did to the working tree.
@@ -611,15 +668,29 @@ export async function applySessionWrite(
  * @returns the blob content verbatim, or `null` when the path is absent at
  * that commit (callers on new read surfaces run `ensureWorkspace` first, so
  * infra faults throw there instead of surfacing here)
- * @throws {Error} when `commit` or `path` fail validation before git runs
+ * @throws {Error} when `commit` or `path` fail validation before git runs,
+ * or when the blob is not valid UTF-8 text
  */
 export async function readAt(repo: string, commit: string, path: string): Promise<string | null> {
   safeRev(commit)
   const rel = safeRepoPath(path)
+  let bytes: Buffer
   try {
-    return await git(repo, ['show', `${commit}:${rel}`], { raw: true })
+    const { stdout } = await execFileAsync('git', ['-C', repo, `--git-dir=${join(repo, '.git')}`, `--work-tree=${repo}`, 'show', `${commit}:${rel}`], {
+      maxBuffer: MAX_BUFFER,
+      env: gitEnv(),
+      encoding: 'buffer',
+    })
+    bytes = stdout as Buffer
   } catch {
     return null
+  }
+  // Lossy decoding would corrupt binary content on a later save, so
+  // non-UTF-8 blobs fail here instead of reaching the text editor.
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw new Error(`file is not valid UTF-8 text: ${JSON.stringify(rel)}`)
   }
 }
 

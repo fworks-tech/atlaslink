@@ -29,11 +29,12 @@ Vercel (`atlas.flabs.tech`) it points at the production API
 (`https://api.atlas.flabs.tech`). The daemon must set `ATLASLINK_JWT_SECRET`; it
 remains responsible for verifying JWTs, API keys, expiry, and tenant scope.
 
-The dashboard polls `GET /api/health` (`hooks/useBackendHealth.ts`, 7s timeout, 1.5s while
-waking / 15s while healthy) and shows a blocking overlay
-(`components/BackendWakingOverlay.tsx`) until the backend is healthy. The BFF
-`src/app/api/[...path]/route.ts` upstream `fetch` has a 30s timeout and maps
-timeouts to `504` so the overlay can distinguish waking from down.
+The dashboard's own liveness probe is `GET /healthz`
+(`src/app/healthz/route.ts`): it fetches the daemon's `GET /health` with a 5s
+timeout and reports it as `dependencies.daemon` (`up` / `down` / `unreachable`).
+There is no wake overlay — the BFF `src/app/api/[...path]/route.ts` upstream
+`fetch` has a 30s timeout for REST calls (SSE streams are exempt) and maps
+timeouts to `504`.
 
 ## Scripts
 
@@ -46,5 +47,5 @@ timeouts to `504` so the overlay can distinguish waking from down.
 
 ## Milestone status
 
-See [`docs/tasks/m4-live-dashboard.md`](../docs/tasks/m4-live-dashboard.md) for
+See [`docs/archive/tasks/m4-live-dashboard.md`](../docs/archive/tasks/m4-live-dashboard.md) for
 the branch-by-branch breakdown and learning goals.
