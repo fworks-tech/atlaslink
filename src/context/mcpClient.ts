@@ -1,6 +1,23 @@
 const MAX_BODY_BYTES = 1024 * 1024
 const METADATA_HOSTS = new Set(['169.254.169.254', '100.100.100.200', 'metadata.google.internal', 'fd00:ec2::254'])
 
+function isMetadataHost(rawHostname: string): boolean {
+  // Node reports IPv6 hostnames bracketed and may normalize IPv4-mapped
+  // addresses to hex groups; normalize before comparing against the denylist.
+  let host = rawHostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '').replace(/\.$/, '')
+  if (host.startsWith('::ffff:')) {
+    const rest = host.slice('::ffff:'.length)
+    if (rest.includes('.')) {
+      host = rest
+    } else {
+      const groups = rest.split(':')
+      const bytes = groups.flatMap((g) => { const n = parseInt(g || '0', 16); return [n >> 8, n & 0xff] })
+      if (bytes.length === 4) host = bytes.join('.')
+    }
+  }
+  return METADATA_HOSTS.has(host) || host.startsWith('169.254.')
+}
+
 /** Endpoint policy for server-side MCP fetches: http(s) only, cloud-metadata hosts refused. Loopback stays allowed (local MCP servers are a real use). */
 export function assertSafeMcpEndpoint(endpoint: string): URL {
   let url: URL
@@ -10,8 +27,7 @@ export function assertSafeMcpEndpoint(endpoint: string): URL {
     throw new Error('invalid MCP endpoint')
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('MCP endpoint must be http or https')
-  const host = url.hostname.toLowerCase()
-  if (METADATA_HOSTS.has(host) || host.startsWith('169.254.')) throw new Error('MCP endpoint host is not allowed')
+  if (isMetadataHost(url.hostname)) throw new Error('MCP endpoint host is not allowed')
   return url
 }
 
@@ -50,11 +66,15 @@ async function mcpRpc(endpoint: string, headers: Record<string, string>, session
   })
   const nextSession = res.headers.get('mcp-session-id') ?? undefined
   const text = await readCapped(res)
-  if (!res.ok) throw new Error(`MCP server responded ${res.status}: ${text.slice(0, 200)}`)
+  // No slicing here: callers redact secrets before truncating for display,
+  // and a slice could leave a credential prefix that no longer matches.
+  if (!res.ok) throw new Error(`MCP server responded ${res.status}: ${text}`)
+  if (res.status === 202) return { data: null, sessionId: nextSession }
   const expectedId = payload.id
   const checkId = (data: unknown): unknown => {
-    if (expectedId !== undefined && data !== null && typeof data === 'object' && 'id' in data && (data as { id: unknown }).id !== expectedId) {
-      throw new Error('MCP response id mismatch')
+    if (expectedId !== undefined) {
+      const id = data !== null && typeof data === 'object' ? (data as { id?: unknown }).id : undefined
+      if (id !== expectedId) throw new Error('MCP response id mismatch')
     }
     return data
   }
@@ -92,9 +112,9 @@ async function openSession(endpoint: string, headers: Record<string, string>, de
   const initError = rpcError(init.data)
   if (initError) throw new Error(`MCP initialize failed: ${initError}`)
   if ((init.data as { result?: unknown } | null)?.result === undefined) throw new Error('MCP initialize returned no result')
-  if (init.sessionId) {
-    await mcpRpc(endpoint, headers, init.sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' }, deadline).catch(() => undefined)
-  }
+  // notifications/initialized is required after initialize whether or not
+  // the server issued a session id (MCP 2025-03-26); its empty 202 is success.
+  await mcpRpc(endpoint, headers, init.sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' }, deadline).catch(() => undefined)
   return init.sessionId
 }
 
@@ -117,7 +137,7 @@ export async function callMcpTool(
   const callError = rpcError(called.data)
   if (callError) throw new Error(callError)
   const result = (called.data as { result?: unknown } | null)?.result
-  if (result === undefined) throw new Error('MCP tool call returned no result')
+  if (result === undefined || result === null) throw new Error('MCP tool call returned no result')
   return result
 }
 

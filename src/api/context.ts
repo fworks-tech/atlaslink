@@ -45,7 +45,8 @@ const secretEnvSchema = { type: 'string', pattern: '^([A-Za-z_][A-Za-z0-9_]*)?$'
  * or namespaced under ATLASLINK_MCP_SECRET_ may be referenced.
  */
 function secretEnvAllowed(name: string): boolean {
-  if (name.startsWith('ATLASLINK_MCP_SECRET_')) return true
+  if (name === 'ATLASLINK_MCP_SECRET_ENVS') return false
+  if (name.startsWith('ATLASLINK_MCP_SECRET_') && name.length > 'ATLASLINK_MCP_SECRET_'.length) return true
   const list = (process.env.ATLASLINK_MCP_SECRET_ENVS ?? '').split(',').map((v) => v.trim()).filter(Boolean)
   return list.includes(name)
 }
@@ -227,18 +228,29 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
   // the caller cannot forge status, user, duration, or the outcome.
   app.post<{ Params: { projectId: string }; Body: { serverId: string; tool: string; agent: string; sessionId?: string; arguments?: Record<string, unknown> } }>(
     '/projects/:projectId/mcp-invocations',
-    { schema: bodySchema(['serverId', 'tool', 'agent'], { serverId: nonBlank, tool: nonBlank, agent: nonBlank, sessionId: { type: 'string', maxLength: 200 }, arguments: { type: 'object' } }) },
+    { schema: bodySchema(['serverId', 'tool', 'agent', 'sessionId'], { serverId: nonBlank, tool: nonBlank, agent: nonBlank, sessionId: { type: 'string', minLength: 1, maxLength: 200 }, arguments: { type: 'object' } }) },
     async (request, reply) => {
       const auth = await authorize(request, request.params.projectId, true)
       if ('error' in auth) return reply.code(auth.code).send({ ok: false, error: auth.error })
       const { serverId, tool, sessionId } = request.body
       const args = request.body.arguments ?? {}
       const started = Date.now()
-      // The acting agent is derived from the referenced session when one is
-      // given — a caller-supplied name alone is spoofable against allowlists.
+      // The acting agent is derived from the referenced session — a
+      // caller-supplied name alone is spoofable against allowlists, so
+      // sessionId is required and the session must belong to this project.
       let agent = request.body.agent
       if (sessionId) {
         const session = await auth.backend.get(sessionId).catch(() => null)
+        if (session && session.projectId !== request.params.projectId) {
+          const invocation: Invocation = { id: randomUUID(), serverId, tool, agent, sessionId, ...(auth.userId ? { userId: auth.userId } : {}), status: 'denied', error: 'session belongs to another project', at: new Date().toISOString() }
+          await serialize(auth.tenantId, request.params.projectId, async () => {
+            const context = await load(auth.tenantId, request.params.projectId)
+            context.invocations.unshift(invocation)
+            context.invocations = context.invocations.slice(0, 200)
+            await save(auth.tenantId, request.params.projectId, context)
+          })
+          return reply.code(403).send({ ok: false, error: 'session belongs to another project', invocation })
+        }
         if (!session) {
           const invocation: Invocation = { id: randomUUID(), serverId, tool, agent, sessionId, ...(auth.userId ? { userId: auth.userId } : {}), status: 'denied', error: 'unknown session', at: new Date().toISOString() }
           await serialize(auth.tenantId, request.params.projectId, async () => {
