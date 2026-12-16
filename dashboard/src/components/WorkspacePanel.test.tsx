@@ -68,7 +68,7 @@ describe("WorkspacePanel", () => {
     apiMock.deleteWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveDelete = r; }));
     fireEvent.click(screen.getByRole("button", { name: "Remove file" }));
     // navigation is blocked while the delete is pending, so no stale read can land
-    expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", true);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", true));
     resolveDelete?.({ ok: true, sha: "e".repeat(40) });
     await waitFor(() => expect(apiMock.deleteWorkspaceFile).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Edit notes.md" })).toBeNull());
@@ -109,13 +109,13 @@ describe("WorkspacePanel", () => {
     );
   });
 
-  it("refreshes the base sha after a 409 without touching the draft", async () => {
+  it("keeps the original base after a 409 until the user explicitly reloads", async () => {
     apiMock.readWorkspaceFile.mockReset();
     apiMock.writeWorkspaceFile.mockReset();
     apiMock.readWorkspaceFile
       .mockResolvedValueOnce({ ok: true, content: "# hello\n", sha: "a".repeat(40) })
       .mockResolvedValue({ ok: true, content: "# someone else\n", sha: "b".repeat(40) });
-    apiMock.writeWorkspaceFile.mockRejectedValueOnce(new Error("file changed since it was read; reload before saving"));
+    apiMock.writeWorkspaceFile.mockRejectedValue(new Error("file changed since it was read; reload before saving"));
     render(<WorkspacePanel projectId="proj-1" />);
     fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
     const editor = await screen.findByRole("textbox", { name: "Edit notes.md" });
@@ -123,10 +123,36 @@ describe("WorkspacePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
     expect(await screen.findByText(/changed since it was read/)).toBeDefined();
     expect(editor).toHaveValue("# mine");
-    apiMock.writeWorkspaceFile.mockResolvedValue({ ok: true, sha: "c".repeat(40), blobSha: "d".repeat(40) });
+    // retry still sends the ORIGINAL base — the conflict is not silently bypassed
     fireEvent.click(screen.getByRole("button", { name: "Save file" }));
     await waitFor(() =>
-      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# mine", "edit notes.md", undefined, "b".repeat(40))
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# mine", "edit notes.md", undefined, "a".repeat(40))
+    );
+    // explicit reload discards the draft and loads the concurrent version
+    fireEvent.click(screen.getByRole("button", { name: /Reload latest/ }));
+    expect(await screen.findByRole("textbox", { name: "Edit notes.md" })).toHaveValue("# someone else\n");
+  });
+
+  it("preserves edits typed while a save is pending and advances only the base sha", async () => {
+    apiMock.readWorkspaceFile.mockReset();
+    apiMock.writeWorkspaceFile.mockReset();
+    apiMock.readWorkspaceFile.mockResolvedValue({ ok: true, content: "# hello\n", sha: "a".repeat(40) });
+    let resolveWrite: ((v: unknown) => void) | undefined;
+    apiMock.writeWorkspaceFile.mockImplementation(() => new Promise((r) => { resolveWrite = r; }));
+    render(<WorkspacePanel projectId="proj-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+    const editor = await screen.findByRole("textbox", { name: "Edit notes.md" });
+    fireEvent.change(editor, { target: { value: "# v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    // keep typing while the write is in flight
+    fireEvent.change(editor, { target: { value: "# v3 draft" } });
+    resolveWrite?.({ ok: true, sha: "c".repeat(40), blobSha: "d".repeat(40) });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open notes.md" })).toHaveProperty("disabled", false));
+    expect(editor).toHaveValue("# v3 draft");
+    apiMock.writeWorkspaceFile.mockResolvedValue({ ok: true, sha: "e".repeat(40), blobSha: "f".repeat(40) });
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() =>
+      expect(apiMock.writeWorkspaceFile).toHaveBeenCalledWith("proj-1", "notes.md", "# v3 draft", "edit notes.md", undefined, "d".repeat(40))
     );
   });
 

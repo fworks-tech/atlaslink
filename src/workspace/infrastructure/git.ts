@@ -688,7 +688,7 @@ export async function readAt(repo: string, commit: string, path: string): Promis
   // Lossy decoding would corrupt binary content on a later save, so
   // non-UTF-8 blobs fail here instead of reaching the text editor.
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
     throw new Error(`file is not valid UTF-8 text: ${JSON.stringify(rel)}`)
   }

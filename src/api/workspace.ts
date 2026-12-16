@@ -33,6 +33,11 @@ async function assertBaseSha(repo: string, path: string, baseSha: string | undef
   const current = await blobShaAt(repo, 'HEAD', path)
   const expected = baseSha === '' ? null : baseSha
   if (current !== expected) throw Object.assign(new Error(`file changed since it was read; reload before ${action}`), { statusCode: 409 })
+  // Creation-only ('' = must not exist) also means absent on disk: an
+  // uncommitted working-tree file would otherwise be overwritten and lost.
+  if (expected === null && lstatSync(join(repo, ...path.split('/')), { throwIfNoEntry: false })) {
+    throw Object.assign(new Error(`file already exists in the working tree; reload before ${action}`), { statusCode: 409 })
+  }
 }
 
 export function registerWorkspaceRoutes(app: FastifyInstance, deps: WorkspaceDeps): void {

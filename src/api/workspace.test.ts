@@ -215,6 +215,10 @@ test('Phase D: file PUT rejects ignored targets; DELETE is symlink-safe and rest
     // '' asserts creation: new file passes, existing file conflicts
     assert.equal((await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'fresh.txt', content: 'new\n', message: 'create fresh', baseSha: '' }, auth(alice.token))).status, 201)
     assert.equal((await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'fresh.txt', content: 'overwrite\n', message: 'create again', baseSha: '' }, auth(alice.token))).status, 409)
+    // '' also requires absence on disk: an uncommitted file must not be clobbered
+    writeFileSync(`${repo}/diskonly.txt`, 'only on disk\n', 'utf8')
+    assert.equal((await jsonRequest(srv.port, 'PUT', fileRoute, { path: 'diskonly.txt', content: 'overwrite\n', message: 'create over disk', baseSha: '' }, auth(alice.token))).status, 409)
+    assert.equal(readFileSync(`${repo}/diskonly.txt`, 'utf8'), 'only on disk\n')
     // fresh DELETE with the current blob sha removes the file
     const freshSha = JSON.parse((await getFile('fresh.txt')).body).sha
     assert.equal((await jsonRequest(srv.port, 'DELETE', fileRoute, { path: 'fresh.txt', message: 'remove fresh', baseSha: freshSha }, auth(alice.token))).status, 200)

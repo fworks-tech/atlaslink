@@ -42,6 +42,9 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   const mutationGen = useRef(new Map<string, number>());
   const selectedRef = useRef(selectedFile);
   useEffect(() => { selectedRef.current = selectedFile; }, [selectedFile]);
+  // a 409 keeps the original base: advancing it silently would let the next
+  // save overwrite a version the reader never saw. Reload is explicit.
+  const [conflictPath, setConflictPath] = useState<string | null>(null);
   const [diff, setDiff] = useState<string | null>(null);
   const [diffTitle, setDiffTitle] = useState("");
   const [message, setMessage] = useState("");
@@ -74,6 +77,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
   }, [refresh]);
 
   const openFile = async (path: string): Promise<void> => {
+    setConflictPath((cur) => (cur === path ? null : cur));
     const seq = ++openSeq.current;
     const gen = mutationGen.current.get(path) ?? 0;
     setSelectedFile(path);
@@ -126,9 +130,14 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     try {
       const saved = await writeWorkspaceFile(projectId, target.path, target.content, `edit ${target.path}`, sessionId, target.sha);
       mutationGen.current.set(target.path, (mutationGen.current.get(target.path) ?? 0) + 1);
-      // the returned blobSha is the next baseSha (the commit sha never is);
-      // if a read replaced the editor mid-save, reload so no stale snapshot stays editable
-      if (editorRef.current?.path === target.path && editorRef.current.content !== target.content) {
+      setConflictPath((cur) => (cur === target.path ? null : cur));
+      // the returned blobSha is the next baseSha (the commit sha never is).
+      // Same loaded record (sha unchanged): typing during the save is a newer
+      // draft on top of the saved content — preserve it, only advance the sha.
+      // A different sha means a fresh read replaced the editor mid-save:
+      // reload so no stale snapshot stays editable.
+      const current = editorRef.current;
+      if (current?.path === target.path && current.sha !== target.sha) {
         void openFile(target.path);
       } else {
         setEditor((prev) => (prev && prev.path === target.path ? { ...prev, sha: saved.blobSha ?? prev.sha } : prev));
@@ -138,13 +147,7 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
     catch (err) {
       const message = err instanceof Error ? err.message : "file save failed";
       setError(message);
-      // 409: refresh the base sha without touching the draft, so a retry can succeed
-      if (message.includes("changed since it was read")) {
-        try {
-          const fresh = await readWorkspaceFile(projectId, target.path);
-          setEditor((prev) => (prev && prev.path === target.path ? { ...prev, sha: fresh.sha } : prev));
-        } catch { /* keep the stale sha; the error is already shown */ }
-      }
+      if (message.includes("changed since it was read")) setConflictPath(target.path);
     }
     finally { setBusy(false); }
   };
@@ -194,8 +197,18 @@ export function WorkspacePanel({ projectId, sessionId }: { projectId: string; se
         description="Every run pins its outcome here. Browse the tree, read a diff, commit with attribution."
       />
       {error && (
-        <div role="alert" className="mt-2 text-xs text-danger">
-          {error}
+        <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-danger">
+          <span>{error}</span>
+          {conflictPath ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => { const p = conflictPath; setConflictPath(null); setError(null); void openFile(p); }}
+            >
+              Reload latest (discard draft)
+            </Button>
+          ) : null}
         </div>
       )}
       <div className="mt-3 grid gap-4 md:grid-cols-[0.9fr_1.1fr]">
