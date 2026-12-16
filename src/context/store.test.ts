@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { agentAllowed, authorizedMemories, loadContext, recordMemoryUsage, saveContext, type ProjectContext } from './store'
+import { agentAllowed, authorizedMemories, loadContext, recordMemoryUsage, sanitizeInvocationError, saveContext, type ProjectContext } from './store'
 
 const memory = (id: string, access: string[]) => ({
   id, content: `content-${id}`, source: 'human', agent: 'human', kind: 'human' as const, access, useCount: 0,
@@ -34,10 +34,36 @@ test('authorizedMemories filters by member and usage recording persists counters
     const after = await loadContext(dir, 't1', 'p1')
     const used = after.memories.find((m) => m.id === 'm1')!
     assert.equal(used.useCount, 1)
+    assert.equal(after.memories.find((m) => m.id === 'm3')!.useCount, 1)
     assert.equal(used.lastSessionId, 'ses-1')
     assert.ok(used.lastUsedAt)
     assert.equal(after.memories.find((m) => m.id === 'm2')!.useCount, 0)
+
+    // a second run increments again and moves the session pointer
+    await recordMemoryUsage(dir, 't1', 'p1', ['m1'], 'ses-2')
+    const again = await loadContext(dir, 't1', 'p1')
+    assert.equal(again.memories.find((m) => m.id === 'm1')!.useCount, 2)
+    assert.equal(again.memories.find((m) => m.id === 'm1')!.lastSessionId, 'ses-2')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('recordMemoryUsage with no ids is a no-op and legacy memories backfill', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'atlaslink-ctx-'))
+  try {
+    await recordMemoryUsage(dir, 't1', 'p1', [], 'ses-1')
+    const loaded = await loadContext(dir, 't1', 'p1')
+    assert.deepEqual(loaded.memories, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('sanitizeInvocationError redacts raw and encoded secrets, collapses whitespace, caps length', () => {
+  assert.equal(sanitizeInvocationError('token s3cr3t-value rejected s3cr3t-value', 's3cr3t-value'), 'token [redacted] rejected [redacted]')
+  assert.equal(sanitizeInvocationError('a  b\n\tc'), 'a b c')
+  const long = 'x'.repeat(400)
+  assert.equal(sanitizeInvocationError(long).length, 300)
+  assert.equal(sanitizeInvocationError('Bearer a%20b%2Fc', 'a b/c'), 'Bearer [redacted]')
 })

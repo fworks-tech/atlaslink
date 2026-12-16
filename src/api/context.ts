@@ -4,6 +4,7 @@ import type { SessionBackend } from '../session/sessionBackend'
 import { canReadProject, canWriteProject } from './projectAcl'
 import { tenantBackendForRequest } from './tenant'
 import {
+  MEMORY_KINDS,
   agentAllowed,
   loadContext,
   sanitizeInvocationError,
@@ -16,8 +17,7 @@ import {
   type MemoryKind,
   type ProjectContext,
 } from '../context/store'
-
-export type { Invocation, McpServer, McpTool, Memory, MemoryKind, ProjectContext } from '../context/store'
+import { assertSafeMcpEndpoint, callMcpTool, listMcpTools } from '../context/mcpClient'
 
 // Runtime body validation: the TS Body generics never check a wire request,
 // so every body-bearing route declares a schema (additionalProperties:false
@@ -37,56 +37,33 @@ const accessSchema = { type: 'array', items: { type: 'string' } }
 const bodySchema = (required: string[], properties: Record<string, unknown>) => ({
   body: { type: 'object', additionalProperties: false, required, properties },
 })
+const secretEnvSchema = { type: 'string', pattern: '^([A-Za-z_][A-Za-z0-9_]*)?$' }
 
-const MCP_CALL_TIMEOUT_MS = 15_000
-
-/** One JSON-RPC round trip against a streamable-HTTP MCP server. */
-async function mcpRpc(endpoint: string, headers: Record<string, string>, sessionId: string | undefined, payload: unknown): Promise<{ data: unknown; sessionId?: string }> {
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      ...headers,
-      ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(MCP_CALL_TIMEOUT_MS),
-  })
-  const nextSession = res.headers.get('mcp-session-id') ?? undefined
-  const text = await res.text()
-  if (!res.ok) throw new Error(`MCP server responded ${res.status}: ${text.slice(0, 200)}`)
-  const json = () => {
-    try { return JSON.parse(text) as Record<string, unknown> } catch { return null }
-  }
-  if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
-    let data: unknown = null
-    for (const line of text.split('\n')) {
-      if (!line.startsWith('data:')) continue
-      try { data = JSON.parse(line.slice(5).trim()) } catch { /* keep scanning */ }
-    }
-    return { data, sessionId: nextSession }
-  }
-  return { data: json(), sessionId: nextSession }
+/**
+ * A project editor must not aim any daemon env var at a tenant-chosen
+ * endpoint: only names the operator allowlisted (ATLASLINK_MCP_SECRET_ENVS)
+ * or namespaced under ATLASLINK_MCP_SECRET_ may be referenced.
+ */
+function secretEnvAllowed(name: string): boolean {
+  if (name.startsWith('ATLASLINK_MCP_SECRET_')) return true
+  const list = (process.env.ATLASLINK_MCP_SECRET_ENVS ?? '').split(',').map((v) => v.trim()).filter(Boolean)
+  return list.includes(name)
 }
 
-async function callMcpTool(server: McpServer, tool: string, args: Record<string, unknown>, secretValue?: string): Promise<unknown> {
-  const headers: Record<string, string> = {}
-  if (secretValue) headers.authorization = `Bearer ${secretValue}`
-  const init = await mcpRpc(server.endpoint, headers, undefined, {
-    jsonrpc: '2.0', id: 1, method: 'initialize',
-    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'atlaslink', version: '1.0.0' } },
-  })
-  if ((init.data as { error?: unknown } | null)?.error) throw new Error(`MCP initialize failed: ${JSON.stringify((init.data as { error: unknown }).error)}`)
-  if (init.sessionId) {
-    await mcpRpc(server.endpoint, headers, init.sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' }).catch(() => undefined)
-  }
-  const called = await mcpRpc(server.endpoint, headers, init.sessionId, {
-    jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args },
-  })
-  const payload = called.data as { result?: unknown; error?: { message?: string } } | null
-  if (payload?.error) throw new Error(payload.error.message ?? 'MCP tool call failed')
-  return payload?.result ?? null
+function resolveSecret(server: McpServer): string | undefined {
+  return server.secretEnv ? process.env[server.secretEnv] : undefined
+}
+
+/** Denial reason for an invocation, or null when the call may proceed. */
+function denialFor(server: McpServer, tool: string, agent: string): string | null {
+  if (server.secretEnv && !secretEnvAllowed(server.secretEnv)) return 'secretEnv is not in the operator allowlist'
+  const toolEntry = server.tools.find((item) => item.name === tool)
+  if (!server.enabled) return 'MCP server is disabled'
+  if (!toolEntry) return 'unknown MCP tool'
+  if (!toolEntry.enabled) return 'MCP tool is disabled'
+  if (!agentAllowed(server.agents, agent)) return `agent ${agent} may not use this server`
+  if (!agentAllowed(toolEntry.agents, agent)) return `agent ${agent} may not use this tool`
+  return null
 }
 
 export function registerContextRoutes(app: FastifyInstance, deps: { backend: SessionBackend; dataDir: string }): void {
@@ -94,7 +71,7 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
   const save = (tenantId: string, projectId: string, value: ProjectContext) => saveContext(deps.dataDir, tenantId, projectId, value)
   const serialize = <T>(tenantId: string, projectId: string, fn: () => Promise<T>) => serializeContext(deps.dataDir, tenantId, projectId, fn)
 
-  type Authorized = { tenantId: string; userId?: string } | { code: number; error: string }
+  type Authorized = { tenantId: string; userId?: string; backend: SessionBackend } | { code: number; error: string }
   async function authorize(request: FastifyRequest, projectId: string, write = false): Promise<Authorized> {
     // deps.backend is default-tenant scoped; project and membership checks
     // must run against the caller's tenant backend or another tenant's JWT
@@ -109,7 +86,7 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
       ? await canWriteProject(tenant.backend, projectId, request.auth?.userId)
       : await canReadProject(tenant.backend, projectId, request.auth?.userId)
     if (!allowed) return { code: 404, error: 'unknown project' }
-    return { tenantId: tenant.tenantId!, userId: request.auth?.userId }
+    return { tenantId: tenant.tenantId!, userId: request.auth?.userId, backend: tenant.backend }
   }
 
   app.get<{ Params: { projectId: string } }>('/projects/:projectId/context', async (request, reply) => {
@@ -119,14 +96,32 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
   })
   app.post<{ Params: { projectId: string }; Body: { name: string; endpoint: string; secretEnv?: string; agents?: string[]; tools?: McpTool[] } }>(
     '/projects/:projectId/mcp-servers',
-    { schema: bodySchema(['name', 'endpoint'], { name: nonBlank, endpoint: nonBlank, secretEnv: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }, agents: agentsSchema, tools: toolsSchema }) },
+    { schema: bodySchema(['name', 'endpoint'], { name: nonBlank, endpoint: nonBlank, secretEnv: secretEnvSchema, agents: agentsSchema, tools: toolsSchema }) },
     async (request, reply) => {
       const auth = await authorize(request, request.params.projectId, true)
       if ('error' in auth) return reply.code(auth.code).send({ ok: false, error: auth.error })
+      if (request.body.secretEnv && !secretEnvAllowed(request.body.secretEnv)) {
+        return reply.code(400).send({ ok: false, error: 'secretEnv is not in the operator allowlist' })
+      }
+      try {
+        assertSafeMcpEndpoint(request.body.endpoint.trim())
+      } catch (err) {
+        return reply.code(400).send({ ok: false, error: err instanceof Error ? err.message : 'invalid MCP endpoint' })
+      }
+      // Discover the server's tools when the caller did not declare any, so a
+      // panel-created server is invocable without hand-writing tool names.
+      // Best effort: an unreachable endpoint still saves the record.
+      let discovered: McpTool[] | undefined
+      if (!request.body.tools || request.body.tools.length === 0) {
+        const secretValue = request.body.secretEnv ? process.env[request.body.secretEnv] : undefined
+        discovered = await listMcpTools(request.body.endpoint.trim(), secretValue)
+          .then((tools) => tools.map((tool) => ({ name: tool.name, enabled: true, ...(tool.description ? { description: tool.description } : {}) })))
+          .catch(() => undefined)
+      }
       const server = await serialize(auth.tenantId, request.params.projectId, async () => {
         const now = new Date().toISOString()
         const context = await load(auth.tenantId, request.params.projectId)
-        const created: McpServer = { id: randomUUID(), name: request.body.name.trim(), endpoint: request.body.endpoint.trim(), ...(request.body.secretEnv ? { secretEnv: request.body.secretEnv } : {}), ...(request.body.agents ? { agents: request.body.agents } : {}), enabled: true, tools: request.body.tools ?? [], createdAt: now, updatedAt: now }
+        const created: McpServer = { id: randomUUID(), name: request.body.name.trim(), endpoint: request.body.endpoint.trim(), ...(request.body.secretEnv ? { secretEnv: request.body.secretEnv } : {}), ...(request.body.agents ? { agents: request.body.agents } : {}), enabled: true, tools: request.body.tools?.length ? request.body.tools : (discovered ?? []), createdAt: now, updatedAt: now }
         context.servers.push(created)
         await save(auth.tenantId, request.params.projectId, context)
         return created
@@ -136,10 +131,13 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
   )
   app.patch<{ Params: { projectId: string; serverId: string }; Body: { enabled?: boolean; tools?: McpTool[]; agents?: string[]; secretEnv?: string } }>(
     '/projects/:projectId/mcp-servers/:serverId',
-    { schema: bodySchema([], { enabled: { type: 'boolean' }, tools: toolsSchema, agents: agentsSchema, secretEnv: { type: 'string', pattern: '^[A-Za-z_][A-Za-z0-9_]*$' } }) },
+    { schema: bodySchema([], { enabled: { type: 'boolean' }, tools: toolsSchema, agents: agentsSchema, secretEnv: secretEnvSchema }) },
     async (request, reply) => {
       const auth = await authorize(request, request.params.projectId, true)
       if ('error' in auth) return reply.code(auth.code).send({ ok: false, error: auth.error })
+      if (request.body.secretEnv && !secretEnvAllowed(request.body.secretEnv)) {
+        return reply.code(400).send({ ok: false, error: 'secretEnv is not in the operator allowlist' })
+      }
       const server = await serialize(auth.tenantId, request.params.projectId, async () => {
         const context = await load(auth.tenantId, request.params.projectId)
         const found = context.servers.find((item) => item.id === request.params.serverId)
@@ -172,7 +170,7 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
   })
   app.post<{ Params: { projectId: string }; Body: { content: string; source: string; agent: string; kind?: MemoryKind; access: string[] } }>(
     '/projects/:projectId/memories',
-    { schema: bodySchema(['content', 'source', 'agent', 'access'], { content: nonBlank, source: nonBlank, agent: nonBlank, kind: { type: 'string', enum: ['human', 'agent', 'decision', 'session'] }, access: accessSchema }) },
+    { schema: bodySchema(['content', 'source', 'agent', 'access'], { content: nonBlank, source: nonBlank, agent: nonBlank, kind: { type: 'string', enum: [...MEMORY_KINDS] }, access: accessSchema }) },
     async (request, reply) => {
       const auth = await authorize(request, request.params.projectId, true)
       if ('error' in auth) return reply.code(auth.code).send({ ok: false, error: auth.error })
@@ -189,7 +187,7 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
   )
   app.patch<{ Params: { projectId: string; memoryId: string }; Body: Partial<Pick<Memory, 'content' | 'source' | 'agent' | 'kind' | 'access'>> }>(
     '/projects/:projectId/memories/:memoryId',
-    { schema: bodySchema([], { content: { type: 'string' }, source: { type: 'string' }, agent: { type: 'string' }, kind: { type: 'string', enum: ['human', 'agent', 'decision', 'session'] }, access: accessSchema }) },
+    { schema: bodySchema([], { content: { type: 'string' }, source: { type: 'string' }, agent: { type: 'string' }, kind: { type: 'string', enum: [...MEMORY_KINDS] }, access: accessSchema }) },
     async (request, reply) => {
       const auth = await authorize(request, request.params.projectId, true)
       if ('error' in auth) return reply.code(auth.code).send({ ok: false, error: auth.error })
@@ -233,9 +231,26 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
     async (request, reply) => {
       const auth = await authorize(request, request.params.projectId, true)
       if ('error' in auth) return reply.code(auth.code).send({ ok: false, error: auth.error })
-      const { serverId, tool, agent, sessionId } = request.body
+      const { serverId, tool, sessionId } = request.body
       const args = request.body.arguments ?? {}
       const started = Date.now()
+      // The acting agent is derived from the referenced session when one is
+      // given — a caller-supplied name alone is spoofable against allowlists.
+      let agent = request.body.agent
+      if (sessionId) {
+        const session = await auth.backend.get(sessionId).catch(() => null)
+        if (!session) {
+          const invocation: Invocation = { id: randomUUID(), serverId, tool, agent, sessionId, ...(auth.userId ? { userId: auth.userId } : {}), status: 'denied', error: 'unknown session', at: new Date().toISOString() }
+          await serialize(auth.tenantId, request.params.projectId, async () => {
+            const context = await load(auth.tenantId, request.params.projectId)
+            context.invocations.unshift(invocation)
+            context.invocations = context.invocations.slice(0, 200)
+            await save(auth.tenantId, request.params.projectId, context)
+          })
+          return reply.code(403).send({ ok: false, error: 'unknown session', invocation })
+        }
+        agent = session.task.member
+      }
       const record = async (status: string, error?: string, durationMs?: number): Promise<Invocation> => {
         const invocation: Invocation = {
           id: randomUUID(), serverId, tool, agent,
@@ -258,23 +273,35 @@ export function registerContextRoutes(app: FastifyInstance, deps: { backend: Ses
         const invocation = await record('denied', 'unknown MCP server')
         return reply.code(404).send({ ok: false, error: 'unknown MCP server', invocation })
       }
-      const toolEntry = server.tools.find((item) => item.name === tool)
-      const denial = !server.enabled ? 'MCP server is disabled'
-        : !toolEntry ? 'unknown MCP tool'
-        : !toolEntry.enabled ? 'MCP tool is disabled'
-        : !agentAllowed(server.agents, agent) ? `agent ${agent} may not use this server`
-        : !agentAllowed(toolEntry.agents, agent) ? `agent ${agent} may not use this tool`
-        : null
+      const denial = denialFor(server, tool, agent)
       if (denial) {
         const invocation = await record('denied', denial, Date.now() - started)
         return reply.code(403).send({ ok: false, error: denial, invocation })
       }
-      const secretValue = server.secretEnv ? process.env[server.secretEnv] : undefined
+      const secretValue = resolveSecret(server)
+      if (server.secretEnv && !secretValue) {
+        const invocation = await record('denied', 'configured secret env var is not set on the server', Date.now() - started)
+        return reply.code(403).send({ ok: false, error: 'configured secret env var is not set on the server', invocation })
+      }
       try {
-        const result = await callMcpTool(server, tool, args, secretValue)
+        const result = await callMcpTool(server.endpoint, tool, args, secretValue, {
+          // Re-check right before tools/call so disabling a tool during the
+          // initialize round trip still stops this invocation.
+          beforeCall: async () => {
+            const fresh = await load(auth.tenantId, request.params.projectId)
+            const current = fresh.servers.find((item) => item.id === serverId)
+            const reason = !current ? 'unknown MCP server' : denialFor(current, tool, agent)
+            if (reason) throw Object.assign(new Error(reason), { denied: true })
+          },
+        })
         const invocation = await record('ok', undefined, Date.now() - started)
         return reply.send({ ok: true, invocation, result })
       } catch (err) {
+        if ((err as { denied?: boolean }).denied) {
+          const reason = err instanceof Error ? err.message : 'denied'
+          const invocation = await record('denied', reason, Date.now() - started)
+          return reply.code(403).send({ ok: false, error: reason, invocation })
+        }
         const message = sanitizeInvocationError(err instanceof Error ? err.message : 'MCP call failed', secretValue)
         const invocation = await record('error', message, Date.now() - started)
         return reply.code(502).send({ ok: false, error: message, invocation })

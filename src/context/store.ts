@@ -4,14 +4,15 @@ import { randomUUID } from 'node:crypto'
 
 export type McpTool = { name: string; enabled: boolean; description?: string; agents?: string[] }
 export type McpServer = { id: string; name: string; endpoint: string; secretEnv?: string; agents?: string[]; enabled: boolean; tools: McpTool[]; createdAt: string; updatedAt: string }
-export type MemoryKind = 'human' | 'agent' | 'decision' | 'session'
+export const MEMORY_KINDS = ['human', 'agent', 'decision', 'session'] as const
+export type MemoryKind = typeof MEMORY_KINDS[number]
 export type Memory = { id: string; content: string; source: string; agent: string; kind: MemoryKind; access: string[]; useCount: number; lastUsedAt?: string; lastSessionId?: string; createdAt: string; updatedAt: string }
 export type Invocation = { id: string; serverId: string; tool: string; agent: string; sessionId?: string; userId?: string; status: string; durationMs?: number; error?: string; at: string }
 export type ProjectContext = { servers: McpServer[]; memories: Memory[]; invocations: Invocation[] }
 
-export const emptyContext = (): ProjectContext => ({ servers: [], memories: [], invocations: [] })
+const emptyContext = (): ProjectContext => ({ servers: [], memories: [], invocations: [] })
 
-export function contextFileFor(dataDir: string, tenantId: string, projectId: string): string {
+function contextFileFor(dataDir: string, tenantId: string, projectId: string): string {
   return join(dataDir, 'project-context', tenantId, `${projectId}.json`)
 }
 
@@ -66,6 +67,11 @@ export function authorizedMemories(context: ProjectContext, member: string): Mem
   return context.memories.filter((memory) => agentAllowed(memory.access, member))
 }
 
+/** Authorized when any of the given names (custom agent and its base member) is allowed. */
+export function authorizedMemoriesForNames(context: ProjectContext, members: string[]): Memory[] {
+  return context.memories.filter((memory) => members.some((member) => agentAllowed(memory.access, member)))
+}
+
 /** Memory-usage bookkeeping for memories injected into a run's prompt. */
 export async function recordMemoryUsage(
   dataDir: string,
@@ -89,6 +95,11 @@ export async function recordMemoryUsage(
 }
 
 export function sanitizeInvocationError(raw: string, secretValue?: string): string {
-  const text = secretValue ? raw.split(secretValue).join('[redacted]') : raw
+  let text = raw
+  if (secretValue) {
+    text = text.split(secretValue).join('[redacted]')
+    const encoded = encodeURIComponent(secretValue)
+    if (encoded !== secretValue) text = text.split(encoded).join('[redacted]')
+  }
   return text.replace(/\s+/g, ' ').trim().slice(0, 300)
 }

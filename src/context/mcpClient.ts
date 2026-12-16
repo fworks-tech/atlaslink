@@ -1,0 +1,140 @@
+const MAX_BODY_BYTES = 1024 * 1024
+const METADATA_HOSTS = new Set(['169.254.169.254', '100.100.100.200', 'metadata.google.internal', 'fd00:ec2::254'])
+
+/** Endpoint policy for server-side MCP fetches: http(s) only, cloud-metadata hosts refused. Loopback stays allowed (local MCP servers are a real use). */
+export function assertSafeMcpEndpoint(endpoint: string): URL {
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    throw new Error('invalid MCP endpoint')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('MCP endpoint must be http or https')
+  const host = url.hostname.toLowerCase()
+  if (METADATA_HOSTS.has(host) || host.startsWith('169.254.')) throw new Error('MCP endpoint host is not allowed')
+  return url
+}
+
+async function readCapped(res: Response): Promise<string> {
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > MAX_BODY_BYTES) throw new Error('MCP response too large')
+    chunks.push(value)
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks.map((c) => Buffer.from(c))))
+}
+
+type RpcResult = { data: unknown; sessionId?: string }
+
+/** One JSON-RPC round trip against a streamable-HTTP MCP server, under one overall deadline. */
+async function mcpRpc(endpoint: string, headers: Record<string, string>, sessionId: string | undefined, payload: Record<string, unknown>, deadline: number): Promise<RpcResult> {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) throw new Error('MCP call timed out')
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...headers,
+      ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+    },
+    body: JSON.stringify(payload),
+    redirect: 'error',
+    signal: AbortSignal.timeout(remaining),
+  })
+  const nextSession = res.headers.get('mcp-session-id') ?? undefined
+  const text = await readCapped(res)
+  if (!res.ok) throw new Error(`MCP server responded ${res.status}: ${text.slice(0, 200)}`)
+  const expectedId = payload.id
+  const checkId = (data: unknown): unknown => {
+    if (expectedId !== undefined && data !== null && typeof data === 'object' && 'id' in data && (data as { id: unknown }).id !== expectedId) {
+      throw new Error('MCP response id mismatch')
+    }
+    return data
+  }
+  if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    let data: unknown = null
+    let matched = false
+    for (const line of text.split('\n')) {
+      if (!line.startsWith('data:')) continue
+      try {
+        const parsed = JSON.parse(line.slice(5).trim()) as unknown
+        if (expectedId === undefined || (parsed !== null && typeof parsed === 'object' && (parsed as { id?: unknown }).id === expectedId)) {
+          data = parsed
+          matched = true
+        }
+      } catch { /* keep scanning */ }
+    }
+    if (expectedId !== undefined && !matched) throw new Error('MCP response missing')
+    return { data, sessionId: nextSession }
+  }
+  let data: unknown
+  try { data = JSON.parse(text) } catch { throw new Error('MCP response is not JSON') }
+  return { data: checkId(data), sessionId: nextSession }
+}
+
+function rpcError(data: unknown): string | undefined {
+  const err = (data as { error?: { message?: string } } | null)?.error
+  return err ? (err.message ?? JSON.stringify(err)) : undefined
+}
+
+async function openSession(endpoint: string, headers: Record<string, string>, deadline: number): Promise<string | undefined> {
+  const init = await mcpRpc(endpoint, headers, undefined, {
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'atlaslink', version: '1.0.0' } },
+  }, deadline)
+  const initError = rpcError(init.data)
+  if (initError) throw new Error(`MCP initialize failed: ${initError}`)
+  if ((init.data as { result?: unknown } | null)?.result === undefined) throw new Error('MCP initialize returned no result')
+  if (init.sessionId) {
+    await mcpRpc(endpoint, headers, init.sessionId, { jsonrpc: '2.0', method: 'notifications/initialized' }, deadline).catch(() => undefined)
+  }
+  return init.sessionId
+}
+
+export async function callMcpTool(
+  endpoint: string,
+  tool: string,
+  args: Record<string, unknown>,
+  secretValue: string | undefined,
+  opts: { timeoutMs?: number; beforeCall?: () => Promise<void> } = {}
+): Promise<unknown> {
+  assertSafeMcpEndpoint(endpoint)
+  const deadline = Date.now() + (opts.timeoutMs ?? 15_000)
+  const headers: Record<string, string> = {}
+  if (secretValue) headers.authorization = `Bearer ${secretValue}`
+  const sessionId = await openSession(endpoint, headers, deadline)
+  await opts.beforeCall?.()
+  const called = await mcpRpc(endpoint, headers, sessionId, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: tool, arguments: args },
+  }, deadline)
+  const callError = rpcError(called.data)
+  if (callError) throw new Error(callError)
+  const result = (called.data as { result?: unknown } | null)?.result
+  if (result === undefined) throw new Error('MCP tool call returned no result')
+  return result
+}
+
+export async function listMcpTools(endpoint: string, secretValue: string | undefined, timeoutMs = 15_000): Promise<Array<{ name: string; description?: string }>> {
+  assertSafeMcpEndpoint(endpoint)
+  const deadline = Date.now() + timeoutMs
+  const headers: Record<string, string> = {}
+  if (secretValue) headers.authorization = `Bearer ${secretValue}`
+  const sessionId = await openSession(endpoint, headers, deadline)
+  const listed = await mcpRpc(endpoint, headers, sessionId, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, deadline)
+  const listError = rpcError(listed.data)
+  if (listError) throw new Error(listError)
+  const tools = (listed.data as { result?: { tools?: unknown } } | null)?.result?.tools
+  if (!Array.isArray(tools)) throw new Error('MCP tools/list returned no tools array')
+  return tools.flatMap((tool) => {
+    if (tool === null || typeof tool !== 'object') return []
+    const { name, description } = tool as { name?: unknown; description?: unknown }
+    return typeof name === 'string' && name ? [{ name, ...(typeof description === 'string' ? { description } : {}) }] : []
+  })
+}
