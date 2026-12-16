@@ -1,7 +1,7 @@
 # Session Backend Evolution — Implementation Plan
 
 **ADR:** [ADR-009: Session Backend Evolution](../adr/ADR-009-session-backend-evolution.md)
-**Status:** Proposed
+**Status:** Superseded by ADR-010 (Accepted) — kept as the planning record
 **Date:** 2026-09-05
 
 ---

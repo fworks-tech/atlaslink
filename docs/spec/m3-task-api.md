@@ -1,7 +1,7 @@
 # M3 Task API — Plan (agenthood-ratified, draft)
 
 **Date:** 2026-08-23 (amended 2026-08-27 per ADR-006)
-**Status:** Proposed — draft for review
+**Status:** Shipped (post-draft amendments landed with the M3 implementation)
 **Issue:** #M3 (Task API)
 
 Prepared from the M2 contract and the Agenthood Society planning sessions. The
@@ -274,7 +274,7 @@ default and the token gate above.
 
 ## 8. Next actions
 
-1. Land this spec (ADR-004 + `docs/spec/m3-task-api.md` + `docs/tasks/m3-task-api.md`).
+1. Land this spec (ADR-004 + `docs/spec/m3-task-api.md` + `docs/archive/tasks/m3-task-api.md`).
 2. Start branch `feat/3-session-store`: `SessionBackend` port + log-backed rehydration +
    aggregate rehydration + optimistic versioning.
 3. Then `feat/3-task-rest`: REST handlers + per-session SSE + `tweaks` envelope + wiring.
@@ -287,5 +287,5 @@ default and the token gate above.
 - ADR-003 — Atlas holds the sky of sessions (Atlaslink).
 - ADR-004 — the Session is an event-sourced aggregate; backend track superseded by ADR-006.
 - ADR-006 — Fastify HTTP layer + PostgreSQL primary store (this plan's direction).
-- [`docs/tasks/m3-task-api.md`](../tasks/m3-task-api.md) — M3 task breakdown.
+- [`docs/archive/tasks/m3-task-api.md`](../archive/tasks/m3-task-api.md) — M3 task breakdown.
 - Agenthood ADR-021 — read-only PROJECTION CONTRACT.

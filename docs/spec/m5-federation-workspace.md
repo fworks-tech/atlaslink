@@ -1,7 +1,7 @@
 # Spec: M5 Federation & Workspace
 
 **Date:** 2026-10-02
-**Status:** Proposed
+**Status:** Shipped
 **Milestone:** M5 — Federation & Workspace (#290–#298)
 *Not to be confused with the shipped HITL-room spec (`m5-hitl-room.md`), from
 the older milestone numbering.*

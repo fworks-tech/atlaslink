@@ -107,7 +107,7 @@ main → docs/4-m2-event-bridge → feat/4-event-log-store → feat/4-event-broa
 
 | # | Branch | Work | File(s) | Testable via |
 |---|---|---|---|---|
-| 1 | `docs/4-m2-event-bridge` | ADR-001 (Accepted), M2 spec, task breakdown | `docs/adr/ADR-001-event-log-retention.md`, `docs/spec/m2-event-bridge.md`, `docs/tasks/m2-event-bridge.md` | review |
+| 1 | `docs/4-m2-event-bridge` | ADR-001 (Accepted), M2 spec, task breakdown | `docs/adr/ADR-001-event-log-retention.md`, `docs/spec/m2-event-bridge.md`, `docs/archive/tasks/m2-event-bridge.md` | review |
 | 2 | `feat/4-event-log-store` | `EventLogStore`: open/append, replay (`readAfter`), `oldestId`, 10 MB × 3 rotation, corrupt-tail tolerance, swallow-write-failure | `src/bridge/EventLogStore.ts` + `.test.ts` | 7 tests |
 | 3 | `feat/4-event-broadcaster` | monotonic `eventId`, fan-out, per-client replay + `bridge.gap`, slow-client eviction, subscriber-error isolation | `src/bridge/EventBroadcaster.ts` + `.test.ts` | 6 tests |
 | 4 | `feat/4-session-queue` | serial FIFO worker (injected runner for hermeticity), `session.queued/started/succeeded/failed`, terminal-from-registry | `src/bridge/SessionQueue.ts` + `.test.ts` | 6 tests |

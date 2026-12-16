@@ -273,7 +273,7 @@ through that facade so the logged shape stays fixed. SSE streams never emit a
   enumerate internals.
 - **Decision records:** every significant decision has an ADR in
   [`docs/adr/`](../adr/); the branch roadmap lives in
-  [`docs/tasks/m5-federation-workspace.md`](../tasks/m5-federation-workspace.md).
+  [`docs/archive/tasks/m5-federation-workspace.md`](../archive/tasks/m5-federation-workspace.md).
 
 ## Roadmap
 

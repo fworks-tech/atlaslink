@@ -1,7 +1,7 @@
 # ADR-009: Session Backend Evolution (LangGraph-Inspired)
 
 **Date:** 2026-09-05
-**Status:** Proposed
+**Status:** Superseded by ADR-010 (Accepted)
 **Issue:** #184, #183, #182
 
 ---

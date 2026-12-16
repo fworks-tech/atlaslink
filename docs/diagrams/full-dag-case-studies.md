@@ -135,7 +135,7 @@ Long-tail SSE, `bridge.gap` banner handling `dashboard/src/hooks/useEvents.ts:29
 ---
 
 ## Links
-- Task breakdown: `docs/tasks/m4-live-dashboard.md:17`
+- Task breakdown: `docs/archive/tasks/m4-live-dashboard.md:17`
 - Architecture: `docs/architecture/README.md:148`
 - Spec: `docs/spec/m3-task-api.md:51` `interaction/nextStep`
 - ADR-002/003: `docs/adr/ADR-002*` `ADR-003*`
