@@ -61,6 +61,21 @@ test('callMcpTool sends initialized without a session header and parses SSE by i
   })
 })
 
+test('callMcpTool assembles multi-line SSE data fields before parsing', async () => {
+  await withFake((method, id) => {
+    if (method === 'initialize') return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2025-03-26', capabilities: {} } }) }
+    if (method === 'notifications/initialized') return { status: 202, body: '' }
+    if (method === 'tools/call') {
+      const body = `data: {"jsonrpc":"2.0","id":${id},\ndata: "result":{"content":[]}}\n\n`
+      return { status: 200, contentType: 'text/event-stream', body }
+    }
+    return { status: 404, body: '' }
+  }, async (port) => {
+    const result = await callMcpTool(`http://127.0.0.1:${port}/mcp`, 'echo', {}, undefined, { timeoutMs: 5000 })
+    assert.deepEqual(result, { content: [] })
+  })
+})
+
 test('callMcpTool rejects mismatched and missing JSON-RPC ids', async () => {
   await withFake((method, id) => {
     if (method === 'initialize') return { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: id + 5, result: {} }) }

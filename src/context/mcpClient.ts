@@ -81,10 +81,17 @@ async function mcpRpc(endpoint: string, headers: Record<string, string>, session
   if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
     let data: unknown = null
     let matched = false
-    for (const line of text.split('\n')) {
-      if (!line.startsWith('data:')) continue
+    // WHATWG SSE: an event's data fields are joined with newlines before
+    // dispatch, so a JSON payload may be split across several data: lines
+    // and only parses once assembled.
+    for (const chunk of text.replace(/\r\n/g, '\n').split('\n\n')) {
+      const dataText = chunk.split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).replace(/^ /, ''))
+        .join('\n')
+      if (!dataText) continue
       try {
-        const parsed = JSON.parse(line.slice(5).trim()) as unknown
+        const parsed = JSON.parse(dataText) as unknown
         if (expectedId === undefined || (parsed !== null && typeof parsed === 'object' && (parsed as { id?: unknown }).id === expectedId)) {
           data = parsed
           matched = true
