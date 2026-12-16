@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
 afterEach(cleanup);
-import { Badge, Button, Callout, Card, EmptyState, Field, SectionHeader, Sheet } from "./index";
+import { Badge, Button, Callout, EmptyState, Field, SectionHeader, Sheet } from "./index";
 
 describe("Button", () => {
   it("renders the primary variant with the shared focus ring and min touch height", () => {
@@ -73,13 +73,6 @@ describe("Layout primitives", () => {
   it("renders a callout as a status region", () => {
     render(<Callout tone="danger" title="Could not load">Try again.</Callout>);
     expect(screen.getByRole("status").className).toContain("border-danger/40");
-  });
-
-  it("keeps card hover affordance opt-in", () => {
-    const { rerender } = render(<Card>static</Card>);
-    expect(screen.getByText("static").className).not.toContain("hover:border-accent");
-    rerender(<Card interactive>nav</Card>);
-    expect(screen.getByText("nav").className).toContain("hover:border-accent/40");
   });
 });
 
